@@ -1,6 +1,6 @@
 # doku-rag – Plan Modul 1: Dokumente in Markdown umwandeln
 
-Stand 05.12.2026, Fassung 3.3 (Antworten auf die offenen Fragen eingearbeitet, NAS-Pfad, Anlagen vereinfacht). Noch kein Code, nur Plan zur Besprechung.
+Stand 05.12.2026, Fassung 3.4 (Ablage nur auf dem Laptop, „Prüfen“ als zentrale Stelle, neue Modulaufteilung, LLM-Bewertung für Modul 3). Noch kein Code, nur Plan zur Besprechung.
 
 **Neu gegenüber Fassung 2:** Wir fangen klein an. Modul 1 macht nur eines: Schreiben und E-Mails vom NAS in saubere, sortierte Markdown-Dateien umwandeln. Keine Suche, keine Embeddings, kein LLM. Der bisherige Hybrid-/RAG-Plan wird zu späteren Modulen (Abschnitt 11).
 
@@ -12,7 +12,8 @@ Stand 05.12.2026, Fassung 3.3 (Antworten auf die offenen Fragen eingearbeitet, N
 - **Ausgang:** auf dem Laptop ein Ordner mit `.md`-Dateien, sortiert nach **Jahr / Thema**, mit einer **Index-Datei pro Ordner**.
 - **Originale bleiben unverändert.** Das NAS wird nur gelesen und auf den Laptop gespiegelt.
 - **OCR ist eingebaut** für Scans ohne Text, defekte und schlechte PDFs.
-- **Was nicht klappt, wird markiert** und in einer kleinen Weboberfläche angezeigt. Du bearbeitest nach und pflegst wieder ein. Anhänge bleiben dabei sicher beim richtigen Schreiben.
+- **Was nicht sauber verarbeitet ist, landet in „Prüfen“** in einer kleinen Weboberfläche im Stil von LightRAG. Dort ergänzt du Felder, stößt OCR an oder löschst eine Datei. Anhänge bleiben dabei sicher beim richtigen Schreiben.
+- **Ergebnis:** OKF-`.md`-Dateien und Index-Dateien auf dem Laptop.
 - **So einfach wie möglich:** ein Python-Programm, eine Konfigurationsdatei, eine SQLite-Datei, keine Datenbank-Server, kein Docker.
 
 ## 2. Überblick
@@ -28,7 +29,7 @@ Laptop (Node 2) ~/doku/
    ├─ config.toml     Pfade, OCR-Einstellungen, Schwellen
    └─ Ablage/         ERGEBNIS = OKF-Bundle = Obsidian-Vault
         ├─ originale/    1:1-Spiegel des NAS-Verzeichnisses (wird nie verändert)
-        ├─ nacharbeit/   deine korrigierten Fassungen, je Dokument ein Unterordner
+        ├─ nacharbeit/   ersetzte Mail-Anhänge, je Mail ein Unterordner
         └─ Jahr/Thema/   *.md (OKF-Konzepte) + index.md + Übersicht.md
             ▲
    Stufen (Batch, jederzeit wiederholbar):
@@ -37,10 +38,10 @@ Laptop (Node 2) ~/doku/
      4 felder       Absender, Empfänger, Datum, Betreff bestimmen
      5 sortieren    Jahr + Thema per Regeln, sonst „Unsortiert“
      6 schreiben    .md erzeugen (atomar), index.md + Übersicht.md der betroffenen Ordner, log.md
-   Weboberfläche (localhost / Tailscale): Fehler, Unsortiert, Nachbearbeitung
+   Weboberfläche (localhost / Tailscale), Stil LightRAG: Dokumente, Prüfen, Themen
 ```
 
-Ein Aufruf `doku lauf` macht alle Stufen nacheinander. Ein systemd-Timer startet ihn stündlich (bei ca. 10 Dokumenten pro Tag reicht das). Am Ende eines Laufs wird die `Ablage/` per `rsync` einseitig in einen eigenen Zielordner auf dem NAS kopiert, nie in den Quellordner.
+Ein Aufruf `doku lauf` macht alle Stufen nacheinander. Ein systemd-Timer startet ihn stündlich (bei ca. 10 Dokumenten pro Tag reicht das). Die Ablage bleibt nur auf dem Laptop; auf das NAS wird nichts geschrieben.
 
 ## 3. Bausteine und Werkzeuge
 
@@ -58,7 +59,7 @@ Jeder Baustein ist ein eigenes kleines Modul mit fester Schnittstelle, damit sic
 | Felder | Regeln: Mail-Kopf; bei Briefen Datums-Regex, „Betreff“/„Betr.“, Briefkopf | später LLM (Colibri) | neu |
 | Sortieren | Stichwortregeln aus `themen.toml` | später LLM | neu |
 | Zustand | SQLite (eine Datei) | – | alt, verschlankt |
-| Weboberfläche | FastAPI + einfache HTML-Seiten (Jinja), kein JavaScript-Framework | Flask | neu |
+| Weboberfläche | FastAPI + HTML-Vorlagen (Jinja) + htmx, Aufbau wie LightRAG | Flask | neu |
 
 Paketverwaltung mit `uv` wie im alten Projekt.
 
@@ -66,7 +67,7 @@ Paketverwaltung mit `uv` wie im alten Projekt.
 
 **1 Spiegeln.** `rsync` kopiert neue und geänderte Dateien nach `Ablage/originale/`. Der Spiegel liegt bewusst im Bundle: Nach OKF darf ein Link nur auf Dateien innerhalb des Bundles zeigen, sonst gilt er als extern. So öffnen Obsidian und andere OKF-Leser das Original-PDF direkt. Gelöschte Dateien auf dem NAS werden im Spiegel **nicht** gelöscht, sondern in der Datenbank als „auf NAS verschwunden“ markiert. Ist das NAS nicht erreichbar oder das Verzeichnis leer, bricht der Lauf ab, ohne etwas als verschwunden zu markieren (Schutz aus `ueberwachung.py`).
 
-**2 Erkennen.** Für jede Datei: SHA-256 berechnen, Typ per Magic Bytes. Gleicher Hash an zwei Orten = ein Dokument (Dublette wird im Index vermerkt, nicht doppelt abgelegt). Systemdateien (`Thumbs.db`, `.DS_Store`, `@eaDir` …) werden übersprungen. Andere Typen (Word, Bilder) bekommen den Code `unsupported` und erscheinen in der Fehlerliste.
+**2 Erkennen.** Für jede Datei: SHA-256 berechnen, Typ per Magic Bytes. Gleicher Hash an zwei Orten = ein Dokument (Dublette wird im Index vermerkt, nicht doppelt abgelegt). Systemdateien (`Thumbs.db`, `.DS_Store`, `@eaDir` …) werden übersprungen. Andere Typen (Word, Bilder) bekommen den Code `unsupported` und erscheinen in „Prüfen“. Hashes, die du in „Prüfen“ gelöscht hast, werden übersprungen.
 
 **3 Lesen.**
 - *PDF:* Text je Seite. Hat eine Seite weniger als ca. 50 Zeichen echten Text oder besteht überwiegend aus Bild, wird nur diese Seite per OCR gelesen. Schlechter Text (viele Zeichensalat-Zeichen) gilt auch als „zu wenig Text“. OCR läuft auf einer Kopie in `arbeit/`, nie auf dem Original. Abgeschnittene PDFs (`%%EOF` fehlt) und verschlüsselte PDFs werden erkannt.
@@ -291,74 +292,129 @@ Feste Fehlercodes (aus dem alten Projekt übernommen und ergänzt):
 
 | Code | Bedeutung | Was passiert |
 |---|---|---|
-| `unsupported` | kein PDF und keine Mail | Fehlerliste, nicht abgelegt |
-| `empty` | Datei 0 Byte | Fehlerliste |
-| `corrupt` | PDF/Mail nicht lesbar | Fehlerliste |
-| `truncated` | PDF abgeschnitten (`%%EOF` fehlt) | gelesener Teil wird abgelegt, Markierung |
-| `encrypted` | PDF mit Passwort | Fehlerliste |
-| `no_text` | auch nach OCR kein brauchbarer Text | Fehlerliste |
-| `ocr_low` | OCR-Konfidenz unter Schwelle (z. B. 60 %) | abgelegt, aber in der Liste „Nachbearbeiten“ |
-| `attachment_failed` | ein Anhang einer Mail scheitert | Mail wird abgelegt, Anhang mit Platzhalter und Status `fehler` |
-| `fields_missing` | Datum/Absender/Betreff nicht erkannt | abgelegt (ggf. Unsortiert), Liste „Prüfen“ |
-| `too_large` | über Größengrenze | Fehlerliste |
+| `unsupported` | kein PDF und keine Mail | „Prüfen“, keine `.md` |
+| `empty` | Datei 0 Byte | „Prüfen“ |
+| `corrupt` | PDF/Mail nicht lesbar | „Prüfen“ |
+| `truncated` | PDF abgeschnitten (`%%EOF` fehlt) | gelesener Teil wird abgelegt (`draft`), „Prüfen“ |
+| `encrypted` | PDF mit Passwort | „Prüfen“ |
+| `no_text` | auch nach OCR kein brauchbarer Text | „Prüfen“ |
+| `ocr_low` | OCR-Konfidenz unter Schwelle (z. B. 60 %) | abgelegt (`draft`), „Prüfen“ |
+| `attachment_failed` | ein Anhang einer Mail scheitert | Mail wird abgelegt, Anhang mit Platzhalter und Status `fehler`, „Prüfen“ |
+| `fields_missing` | Datum/Absender/Betreff nicht erkannt | abgelegt (`draft`, ggf. Unsortiert), „Prüfen“ |
+| `too_large` | über Größengrenze | „Prüfen“ |
 | `disk_full` | Platte voll | ganzer Lauf bricht ab |
 
-Retry: Vorübergehende Fehler (NAS weg, Datei gesperrt) zählen nicht als Versuch. Fehler am Dokument zählen; nach 3 Versuchen bleibt es in der Fehlerliste, bis du es bearbeitest.
+Retry: Vorübergehende Fehler (NAS weg, Datei gesperrt) zählen nicht als Versuch. Fehler am Dokument zählen; nach 3 Versuchen bleibt es in „Prüfen“, bis du es bearbeitest.
 
-## 8. Nachbearbeiten und wieder einpflegen
+## 8. Prüfen: die Human-in-the-loop-Stelle
 
-Grundsatz: **Korrekturen leben auf dem Laptop, nie auf dem NAS.** Jede Korrektur hängt an der Dokument-ID (Hash), nicht am Dateinamen. So kann nichts verwechselt werden.
+Grundsatz: **Alles, was nicht sauber verarbeitet wurde, landet in „Prüfen“.** Das gilt für Modul 1 und genauso für alle späteren Module. „Prüfen“ ist immer die Stelle, an der du entscheidest; kein Modul übernimmt eine unsichere Entscheidung still.
 
-Möglichkeiten in der Weboberfläche je Dokument:
-1. **OCR erneut** mit anderen Einstellungen (höhere DPI, Seite drehen, nur Deutsch).
-2. **Korrigierte Datei hochladen** (z. B. neu gescannt, entsperrt, repariert). Sie landet in `Ablage/nacharbeit/<id>/` und wird ab dann statt des Originals gelesen. Das Original bleibt unverändert und verlinkt.
-3. **Text direkt bearbeiten** (z. B. wenn gar nichts lesbar ist: Text abtippen oder nur Eckdaten eintragen).
-4. **Felder korrigieren** (Absender, Empfänger, Datum, Betreff) und **Thema zuweisen**.
-5. **Ignorieren** (Datei gehört nicht in die Ablage).
+**Was in Modul 1 nach „Prüfen“ kommt**
+- fehlende oder unsichere Angaben für die Index-Datei (Absender, Empfänger, Datum, Betreff) und Dokumente in `Unsortiert`,
+- Dokumente ohne Inhalt (`no_text`, `empty`, `corrupt`, `encrypted`, `unsupported`, `too_large`),
+- OCR-Probleme (`ocr_low`, `truncated`, `attachment_failed`).
 
-**Anlagen von Briefen:** Anlagen sind in der Regel Teil derselben PDF wie der Brief. Eine PDF ergibt deshalb genau eine `.md`; die Anlagenseiten stehen einfach als weitere Seiten darin und gehören damit sicher zum Brief. Eine Erkennung getrennter Anlage-PDFs gibt es in Modul 1 nicht (siehe Abschnitt 11).
+Ein Dokument mit Problemen wird trotzdem abgelegt, soweit möglich (`status: draft`), damit nichts verloren geht. Dokumente ganz ohne Inhalt bekommen keine `.md`, stehen aber in „Prüfen“.
 
-**Anhänge sicher zuordnen:** Ein Anhang ist immer `Mail-ID#Nummer`. Wenn du einen gescheiterten Anhang ersetzt, lädst du ihn **auf der Seite dieser Mail beim betreffenden Anhang** hoch. Das Programm prüft, dass die ID passt, legt ihn unter `nacharbeit/<mail-id>/anhang-1.pdf` ab und erzeugt die Mail-`.md` neu. Ein freies Hochladen ohne Zuordnung gibt es nicht.
+**Was du in „Prüfen“ tun kannst**
+1. **Felder ergänzen** (Absender, Empfänger, Datum, Betreff) und **Thema zuweisen**. Die Werte stehen danach in der `.md` und in der Index-Datei.
+2. **OCR anstoßen**, wahlweise mit anderen Einstellungen (höhere DPI, Seite drehen, nur Deutsch).
+3. **Datei löschen**, wenn sie unbrauchbar ist. Die `.md` und die gespiegelte Kopie verschwinden aus der Ablage, und der Hash wird als „gelöscht“ gesperrt, damit dieselbe Datei nicht wieder eingelesen wird. Du legst danach eine bessere Fassung (neu gescannt, entsperrt) in die Inbox auf dem NAS; sie hat einen neuen Hash und wird beim nächsten Lauf normal verarbeitet. Das Original auf dem NAS fasst das Programm nicht an (nur Leserechte), das alte entfernst du dort selbst.
+4. **Geprüft**: setzt `status: stable` und trägt `verified: {by: "human:martino", at: …}` ein (OKF-Vertrauensstufe „vom Menschen geprüft“). Das Dokument verschwindet aus „Prüfen“.
+5. **Doch ablegen** für irrtümlich als Werbung erkannte Mails.
 
-Alle Korrekturen stehen in `doku.sqlite` (Tabelle `korrekturen`) und gelten auch nach jedem Neulauf. Die `.md` wird daraus neu erzeugt. Felder und Text änderst du deshalb über die Weboberfläche. In Obsidian darfst du frei in den Abschnitt `# Notizen` schreiben und eigene Frontmatter-Schlüssel ergänzen; beides bleibt erhalten.
+**Anlagen von Briefen:** Anlagen sind in der Regel Teil derselben PDF wie der Brief. Eine PDF ergibt deshalb genau eine `.md`; die Anlagenseiten stehen als weitere Seiten darin und gehören damit sicher zum Brief.
 
-**Bestätigen:** Auf der Dokumentseite gibt es den Knopf „Geprüft“. Er setzt `status: stable` und trägt `verified: {by: "human:martino", at: …}` ein (OKF-Vertrauensstufe „vom Menschen geprüft“).
+**Anhänge von Mails:** Ein Anhang hat immer die feste ID `Mail-ID#Nummer`. Scheitert er, versuchst du zuerst „OCR anstoßen“. Hilft das nicht, kannst du ausnahmsweise **auf der Seite dieser Mail beim betreffenden Anhang** eine bessere Fassung hochladen (`Ablage/nacharbeit/<mail-id>/anhang-1.pdf`). So bleibt die Zuordnung zur Mail sicher; ein Ersatz über die Inbox würde den Anhang von der Mail trennen.
 
-## 9. Weboberfläche
+Alle Entscheidungen stehen in `doku.sqlite` (Tabelle `korrekturen`), hängen an der Dokument-ID (Hash) und gelten auch nach jedem Neulauf. Die `.md` wird daraus neu erzeugt. In Obsidian darfst du frei in den Abschnitt `# Notizen` schreiben und eigene Frontmatter-Schlüssel ergänzen; beides bleibt erhalten.
 
-Klein und schlicht, läuft auf dem Laptop (`http://localhost:8080`, über Tailscale auch vom PC erreichbar, ohne Anmeldung nur im Tailnet).
+## 9. Weboberfläche im Stil von LightRAG
 
-| Seite | Inhalt |
-|---|---|
-| Übersicht | letzter Lauf, Anzahl neu / ok / Fehler / Unsortiert / zu prüfen; Knopf „Lauf starten“ |
-| Fehlerliste | alle Dokumente mit Fehlercode, filterbar |
-| Prüfen | Dokumente mit `fields_missing` oder `ocr_low` |
-| Unsortiert | Liste mit Auswahlfeld „Thema“, mehrere auf einmal zuweisen; neues Thema anlegen |
-| Ignoriert | erkannte Werbung/Newsletter; „doch ablegen“ |
-| Dokument | links Original (PDF im Browser), rechts erzeugte `.md`; Felder bearbeiten, Anhänge mit Status, Aktionen aus Abschnitt 8 |
-| Themen | Liste der Themen und Stichwörter (bearbeitet `themen.toml`) |
+Aufbau wie die bewährte LightRAG-Oberfläche: eine Leiste mit Reitern oben, darunter eine Dokumenttabelle mit farbigen Status-Kennzeichen, Filter und Detailansicht. Läuft auf dem Laptop (`http://localhost:8080`, über Tailscale auch vom PC erreichbar, ohne Anmeldung nur im Tailnet). Umsetzung schlank mit FastAPI, HTML-Vorlagen und etwas htmx, ohne großes JavaScript-Framework.
 
-## 10. Reihenfolge der Umsetzung
+| Reiter | Inhalt | ab Modul |
+|---|---|---|
+| **Dokumente** | alle Dokumente als Tabelle (Datum, Absender, Betreff, Thema, Status: fertig / prüfen / gelöscht / ignoriert), Suche und Filter, Knopf „Lauf starten“, letzter Lauf mit Zahlen | 1 |
+| **Prüfen** | alle offenen Fälle mit Grund (fehlende Felder, kein Inhalt, OCR, Unsortiert); je Fall links das Original (PDF im Browser), rechts die erzeugte `.md` mit Eingabefeldern und den Aktionen aus Abschnitt 8; mehrere Dokumente auf einmal einem Thema zuweisen | 1 |
+| **Themen** | Themen und Stichwörter (bearbeitet `themen.toml`), neues Thema anlegen | 1 |
+| **Ignoriert** | erkannte Werbung/Newsletter, „doch ablegen“ | 1 |
+| **Aliase** | Personen und Organisationen mit ihren Schreibweisen, zusammenführen / trennen | 2 |
+| **Wissensgraph** | Beziehungen als Graph, wie in LightRAG | 3 |
+| **Abfrage** | Fragen an die Dokumente mit Quellen | 4 |
+
+„Prüfen“ zeigt Fälle aus allen Modulen in einer Liste, mit einer Spalte „Modul“ und einem Filter.
+
+## 10. Reihenfolge der Umsetzung (Modul 1)
 
 1. **Gerüst:** Repository `doku-rag`, `uv`-Projekt, `config.toml`, SQLite-Schema, Befehl `doku lauf`.
-2. **Spiegeln + Erkennen** mit NAS-Mount, Ausschlussliste, Schutz bei NAS-Ausfall.
+2. **Spiegeln + Erkennen** mit SMB-Mount (nur lesen), Ausschlussliste, Schutz bei NAS-Ausfall.
 3. **PDF lesen** mit Textebene, danach OCR-Logik aus dem alten `pdf.py` übernehmen. Test mit 20 echten PDFs (gute, Scans, schlechte).
-4. **Mails** inkl. Anhängen und HTML-Mails. Test mit 20 echten `.eml`.
+4. **Mails** inkl. Anhängen, HTML-Mails und Werbe-Erkennung. Test mit 20 echten `.eml`.
 5. **Felder + Sortieren** mit Startliste `themen.toml`; messen, wie viel in `Unsortiert` landet.
 6. **Schreiben**: OKF-`.md`, `index.md`, `Übersicht.md`, `log.md`, Ordnerstruktur. Dazu ein kleiner OKF-Prüfer (Frontmatter lesbar, `type` vorhanden, reservierte Namen frei, Links auflösbar), der nach jedem Lauf mitläuft. Test: Ablage in Obsidian öffnen.
-7. **Weboberfläche**: zuerst Fehlerliste und Unsortiert, dann Dokumentseite mit Nachbearbeitung.
+7. **Weboberfläche**: zuerst Reiter „Prüfen“ mit allen Aktionen, dann „Dokumente“, „Themen“, „Ignoriert“.
 8. **Probelauf** mit ca. 100 Dokumenten, Regeln nachschärfen, dann Vollimport.
 
 Jeder Schritt ist für sich nutzbar und testbar. Übernommener Code aus `/home/ms/Dokumentenwissen` wird vorher gesichert (`git bundle` auf eine andere Platte, die alte Platte sdb ist defekt).
 
-## 11. Spätere Module (nur zur Einordnung)
+**Ergebnis von Modul 1:** OKF-`.md`-Dateien und Index-Dateien in `~/doku/Ablage`, alles Unsaubere in „Prüfen“.
 
-- **Option – getrennte Anlage-PDFs:** falls doch einmal Brief und Anlage als zwei Dateien kommen: Vorschläge (gleicher Ordner, Scan-Zeitpunkt, Hinweis „Anlage(n):“ im Brief) und Bestätigung in der Weboberfläche, Anlage wird dann in die `.md` des Briefs eingebettet. Bis dahin reicht „Text direkt bearbeiten“ bzw. „Ignorieren“.
-- **Modul 2 – LLM-Hilfe:** Felder und Thema für unklare Fälle per Colibri auf dem Gaming-PC (Modell austauschbar über `base_url` + `model`), nur als Vorschlag in der Weboberfläche.
-- **Modul 3 – Suche und Fragen (RAG):** Chunking, Embeddings (bge-m3) und Qdrant auf dem Laptop, Antworten über Colibri. Liest die `.md` aus Modul 1.
-- **Modul 4 – Themengedächtnis:** je Thema eine fortgeschriebene Zusammenfassung als zusätzliches OKF-Konzept (`type: Thema`), das auf die Dokumente verlinkt (Idee aus Fassung 2). Weil Modul 1 schon OKF schreibt, kommt hier nur etwas hinzu, nichts muss umgebaut werden.
+## 11. Weitere Module
 
-Modul 1 ist so gebaut, dass diese Module nur die `Ablage/` und `doku.sqlite` lesen müssen.
+Jedes Modul liest nur die Ergebnisse des vorherigen (`Ablage/` und `doku.sqlite`), schreibt seine eigenen dazu und legt alles Unsichere in „Prüfen“.
+
+### Modul 2 – Normalisierung und Aliase
+
+**Normalisierung:** Werte aus dem Text in eine feste Form bringen.
+
+| Art | Beispiel roh | normalisiert |
+|---|---|---|
+| Datum | „14. März 2026“, „14.03.26“ | `2026-03-14` |
+| Betrag/Währung | „1.234,50 €“, „EUR 1234,5“ | `1234.50` + `EUR` |
+| Fristen | „innerhalb eines Monats nach Bekanntgabe“ | Datum, wenn berechenbar, sonst „prüfen“ |
+| IBAN, Kunden-, Vertrags-, Versicherungs-, Aktenzeichen | mit Leerzeichen, Varianten | ohne Leerzeichen, geprüft (IBAN-Prüfsumme) |
+| Namen, Adressen, Telefon | „Dr. Hans Müller“, „Müller, H.“ | einheitliche Schreibweise |
+
+Werkzeuge: Regeln und kleine Bibliotheken (`dateparser`, `babel`, Regex, IBAN-Prüfung); ein LLM nur für schwierige Fälle. Ergebnis je Dokument: Feld `x-doku-werte` (Art, Rohwert, Normalwert, Seite) und ein Abschnitt `# Werte` in der `.md`. Nicht eindeutige Werte (z. B. „03/04/2026“) → „Prüfen“.
+
+**Aliase:** Unterschiedliche Schreibweisen derselben Person oder Organisation zusammenführen („Finanzamt Musterstadt“, „FA Musterstadt“, „finanzamt-musterstadt.de“). Jede Person/Organisation wird ein eigenes OKF-Konzept (`type: Organisation` bzw. `type: Person`, z. B. `akteure/organisationen/finanzamt-musterstadt.md`) mit `x-doku-aliase`; Dokumente verlinken darauf. Erkennung über Regeln und Ähnlichkeit (`rapidfuzz`, gleiche Adresse, IBAN, Mail-Domain). Unsichere Zusammenführungen → „Prüfen“ (Reiter „Aliase“: zusammenführen oder trennen).
+
+**Ergebnis von Modul 2:** normalisierte Werte und Aliase.
+
+### Modul 3 – Verarbeitung: Chunks, Embeddings, Beziehungen
+
+- **Chunks:** Teilen an natürlichen Grenzen (Seite, Absatz, Tabelle, Mailzitat, Anhang), ca. 400–600 Tokens; Logik aus dem alten `chunks.py`. Kein LLM nötig.
+- **Embeddings:** bge-m3 lokal auf dem Laptop (4 GB GPU reicht), Cache je Text-Hash, Vektoren in Qdrant auf dem Laptop. Kein LLM nötig; das Embedding-Modell muss vor dem ersten Lauf feststehen, ein Wechsel heißt alles neu rechnen.
+- **Beziehungen:** Ein LLM liest jedes Dokument und schreibt Beziehungen als JSON, z. B. „Schreiben A *antwortet auf* Schreiben B“, „Vertrag *gehört zu* Versicherung X“, „Bescheid *setzt Frist bis* Datum“. Personen und Organisationen kommen fest aus den Aliasen von Modul 2, damit keine neuen Dubletten entstehen. Speicher: als Links in den OKF-Seiten, zusätzlich eine Graph-Datenbank auf dem Laptop nur falls nötig. LightRAG selbst ist als Werkzeug für diesen Schritt eine Option, die man gegen eine eigene schlanke Lösung testen kann.
+- Unsichere oder widersprüchliche Beziehungen → „Prüfen“.
+
+### Später
+
+- **Modul 4 – Abfrage:** Fragen an die Dokumente, Hybrid-Suche (Vektor + Volltext, Reranker), Antwort mit Quellen über Colibri.
+- **Modul 5 – Themengedächtnis:** je Thema eine fortgeschriebene Zusammenfassung als OKF-Konzept (`type: Thema`).
+- **Option – getrennte Anlage-PDFs:** falls doch einmal Brief und Anlage als zwei Dateien kommen: Vorschläge und Bestätigung in „Prüfen“.
+
+### Bewertung: kleines oder großes LLM für Modul 3?
+
+| Aufgabe | braucht LLM? | Empfehlung |
+|---|---|---|
+| Chunks | nein | Regeln |
+| Embeddings | nein (Embedding-Modell) | bge-m3 auf dem Laptop |
+| Beziehungen | ja | siehe unten |
+| (Modul 2) Normalisierung, Aliase | kaum | Regeln; kleines Modell für Zweifelsfälle reicht |
+
+**Kleines Modell** (Qwen3-30B-A3B-Instruct oder Qwen3.6-35B-A3B, Mixture-of-Experts mit ca. 3 B aktiven Parametern): LightRAG nennt Qwen3-30B-A3B-Instruct als „vernünftiges Minimum“ für die Beziehungsextraktion und empfiehlt dafür ein Modell **ohne Denkmodus**. In int4 ca. 18–20 GB, passt in 11 GB VRAM + RAM des Gaming-PCs und läuft dort zügig. Gut bei klaren Fakten (wer, was, wann, Betrag, Frist), schwächer bei indirekten Bezügen über mehrere Schreiben hinweg und bei langen, unordentlichen Dokumenten.
+
+**Großes Modell** (Qwen3.8-Flash-Next 125B int4): Die Gewichte haben in int4 rund 60+ GB und passen damit nicht in 32 GB RAM + 11 GB VRAM. Es läuft nur, wenn Colibri Teile von der SSD nachlädt; das ist möglich, aber deutlich langsamer (nicht gemessen). Erwartbar bessere Qualität bei indirekten Beziehungen, Deutsch in Amtssprache und sauberem JSON.
+
+**Einschätzung:** Bei ca. 10 Dokumenten pro Tag fällt die Geschwindigkeit kaum ins Gewicht. Selbst 10 Minuten pro Dokument sind unter 2 Stunden pro Tag; der Altbestand (ca. 1100 Dokumente) wäre dann in gut einer Woche Dauerlauf durch. Weil Qualität wichtiger ist als Zeit, spricht viel für das **große Modell für die Beziehungen**, vorausgesetzt, es läuft auf dem PC stabil. Entscheiden sollte aber eine Messung, nicht die Annahme:
+1. 30 typische Dokumente auswählen, Beziehungen von dir in „Prüfen“ als Referenz bestätigen.
+2. Beide Modelle mit demselben Prompt laufen lassen; messen: richtige/falsche/fehlende Beziehungen, JSON-Fehler, Minuten pro Dokument.
+3. Ist das große Modell spürbar besser und schafft ein Dokument in vertretbarer Zeit (z. B. unter 15 Minuten), nimmt Modul 3 das große; sonst das kleine, und „Prüfen“ fängt die Lücken auf.
+
+Das Modell bleibt in jedem Fall über `config.toml` austauschbar (`base_url` + `model`), sodass ein späteres, besseres Modell nur eine Konfigurationsänderung ist. Für die Antworten in Modul 4 empfiehlt LightRAG ohnehin das stärkere Modell.
 
 ## 12. Entscheidungen und offene Fragen
 
@@ -366,18 +422,19 @@ Modul 1 ist so gebaut, dass diese Module nur die `Ablage/` und `doku.sqlite` les
 
 | Nr. | Frage | Entscheidung |
 |---|---|---|
-| 1 | NAS-Zugang, Menge | SMB: `smb://ls220d692/local/share/inbox` (NAS `ls220d692`, Freigabe `local`, Ordner `share/inbox`), ca. 10 Dokumente pro Tag. Ein Lauf pro Stunde (oder täglich) reicht; OCR-Dauer ist bei dieser Menge kein Thema. |
-| 2 | Briefe mit Anlagen | Kein Namensmuster; Anlagen sind in der Regel Teil derselben PDF → eine PDF = eine `.md`. Erkennung getrennter Anlage-PDFs nur als spätere Option. |
+| 1 | NAS-Zugang, Menge | SMB: `smb://ls220d692/local/share/inbox` (NAS `ls220d692`, Freigabe `local`, Ordner `share/inbox`), ca. 10 Dokumente pro Tag. Ein Lauf pro Stunde reicht. |
+| 2 | Briefe mit Anlagen | Kein Namensmuster; Anlagen sind in der Regel Teil derselben PDF → eine PDF = eine `.md`. |
 | 3 | Startliste Themen | Versicherungen, Behörden, Finanzen, Wohnung, Auto, Gesundheit, Arbeit, Verträge (dazu `Unsortiert`). |
 | 4 | Jahr | nach Dokumentdatum. |
-| 5 | Ort der Ablage | `~/doku/Ablage` auf dem Laptop **und** einseitige Kopie auf das NAS in einen eigenen Zielordner (nie in den Quellordner). |
-| 6 | Werbung/Newsletter | ignorieren (keine `.md`), aber in der Weboberfläche unter „Ignoriert“ sichtbar und zurückholbar. |
+| 5 | Ort der Ablage | nur auf dem Laptop: `~/doku/Ablage`. Keine Kopie auf das NAS; das NAS wird nur gelesen. |
+| 6 | Werbung/Newsletter | ignorieren (keine `.md`), im Reiter „Ignoriert“ sichtbar und zurückholbar. |
+| 7 | Repository | `doku-rag` (privat) ist angelegt. Die Ablage selbst kommt nicht auf GitHub; für ihren Verlauf reicht ein lokales Git. |
 | 8 | Typnamen | deutsch: `Brief`, `E-Mail`. |
 | 9 | Original-PDFs im Vault | in Ordnung. |
-
-| 7 | Repository | `doku-rag` (privat) ist angelegt. Die Ablage selbst kommt nicht auf GitHub; für ihren Verlauf reicht ein lokales Git. |
+| 10 | Nachbearbeitung | alles Unsaubere in „Prüfen“ (Human-in-the-loop) für alle Module; Oberfläche im Stil von LightRAG. |
+| 11 | Modulaufteilung | 1 Umwandlung, 2 Normalisierung + Aliase, 3 Chunks + Embeddings + Beziehungen, danach Abfrage und Themengedächtnis. |
 
 **Noch offen**
 
-1. **Zielordner auf dem NAS** für die Kopie der Ablage, z. B. `smb://ls220d692/local/share/doku-ablage` (nicht innerhalb von `share/inbox`, sonst würde die Ablage wieder eingelesen).
-2. **NAS-Konto:** am besten ein eigenes Konto, das `share/inbox` nur lesen und den Zielordner schreiben darf. Der Name `ls220d692` deutet auf eine Buffalo LinkStation LS220D hin; dort beim Einrichten prüfen, welche SMB-Version das NAS kann (beim Mounten ggf. `vers=2.0` angeben).
+1. **NAS-Konto:** am besten ein eigenes Konto mit **nur Leserechten** auf `share/inbox`. Der Name `ls220d692` deutet auf eine Buffalo LinkStation LS220D hin; dort beim Einrichten prüfen, welche SMB-Version das NAS kann (beim Mounten ggf. `vers=2.0` angeben).
+2. **LLM für Modul 3:** wird per Messung entschieden (Abschnitt 11), sobald Modul 2 steht.
