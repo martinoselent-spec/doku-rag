@@ -1,0 +1,26 @@
+# doku-rag Konfiguration. Liegt in ~/doku/config.toml (wird beim ersten Lauf angelegt).
+
+# Eigene Namen: werden im Anschriftenfeld von Briefen als Empfänger erkannt
+eigene_namen = []           # z. B. ["Vorname Nachname"]
+
+[nas]
+server   = "ls220d692"
+freigabe = "share"          # SMB-Freigabe auf der LinkStation
+ordner   = "Inbox"          # Quellordner innerhalb der Freigabe
+# Datei mit "username = ..." / "password = ..." (chmod 600, nie ins Repo)
+auth     = "~/.config/doku/smb-auth"
+max_mb   = 100              # größere Dateien -> too_large
+
+[ocr]
+sprachen       = "deu+eng"
+dpi            = 300
+min_zeichen    = 50         # weniger echter Text auf einer Seite -> OCR
+min_konfidenz  = 60         # darunter -> ocr_low
+
+[werbung]
+# Mails dieser Absender werden ignoriert (Teilstring, klein geschrieben)
+absender = []
+
+[web]
+host = "127.0.0.1"
+port = 8080

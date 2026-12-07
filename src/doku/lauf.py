@@ -1,0 +1,250 @@
+"""Ein Lauf: spiegeln -> erkennen -> lesen -> felder -> sortieren -> schreiben.
+
+Jede Stufe ist wiederholbar. Ein zweiter Lauf ohne Änderungen tut nichts:
+- gespiegelt wird nur, was nach Größe/Änderungszeit neu ist,
+- gelesen (OCR) wird nur, wenn kein passender Cache in arbeit/lesung/ liegt,
+- geschrieben wird nur, wenn sich SCHREIB_VERSION oder eine Korrektur geändert hat.
+Ein kaputtes Dokument hält den Lauf nie auf; nach 3 Fehlversuchen bleibt es in „Prüfen“.
+"""
+
+import fnmatch
+import hashlib
+import json
+import re
+import shutil
+import traceback
+from datetime import date
+from pathlib import Path, PurePosixPath
+
+from . import LESE_VERSION, SCHREIB_VERSION, db, felder, mail, nas, pdf, schreiben
+
+OHNE_MD = {"unsupported", "empty", "corrupt", "encrypted", "no_text", "too_large"}
+MAX_VERSUCHE = 3
+
+
+def sha256(pfad: Path) -> str:
+    h = hashlib.sha256()
+    with open(pfad, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def typ_erkennen(pfad: Path) -> str:
+    with open(pfad, "rb") as f:
+        kopf = f.read(4096)
+    if not kopf:
+        return "leer"
+    if b"%PDF" in kopf[:1024]:
+        return "pdf"
+    text = kopf.decode("latin-1")
+    if re.search(r"(?mi)^(from|received|subject|message-id|return-path|date|mime-version):", text) \
+            and re.match(r"^[\x21-\x7e]+:", text.lstrip()):
+        return "mail"
+    return "unbekannt"
+
+
+# ---------- 1 spiegeln ----------
+
+def spiegeln(cfg, con, ordner=None, muster=None, limit=None, log=print) -> dict:
+    ordner = ordner or cfg["nas"]["ordner"]
+    liste = nas.auflisten(cfg, ordner)  # NasFehler -> Lauf bricht ab
+    if not liste:
+        raise nas.NasFehler(f"Quellordner {ordner} ist leer - Abbruch, nichts wird als verschwunden markiert")
+    voll = not muster and not limit
+    if muster:
+        liste = [x for x in liste if fnmatch.fnmatch(x[0].lower(), muster.lower())]
+    if limit:
+        liste = liste[:limit]
+    neu = 0
+    max_b = cfg["nas"]["max_mb"] * 1024 * 1024
+    for rel, groesse, mtime in liste:
+        key = f"{ordner}/{rel}"
+        lokal = cfg.originale / key
+        alt = con.execute("SELECT * FROM dateien WHERE nas_pfad=?", (key,)).fetchone()
+        gesperrt = alt and con.execute("SELECT 1 FROM dokumente WHERE id=? AND status='geloescht'",
+                                       (alt["sha256"],)).fetchone()
+        if alt and alt["groesse"] == groesse and alt["mtime"] == mtime and (lokal.exists() or gesperrt):
+            if alt["verschwunden"]:
+                con.execute("UPDATE dateien SET verschwunden=0 WHERE nas_pfad=?", (key,))
+            continue
+        if groesse > max_b:
+            con.execute("INSERT OR REPLACE INTO dateien VALUES (?,?,?,?,0)",
+                        (key, groesse, mtime, "too_large:" + key))
+            continue
+        try:
+            nas.holen(cfg, rel, lokal, ordner)
+        except nas.NasFehler as e:
+            log(f"  übersprungen (vorübergehend): {rel}: {e}")
+            continue
+        h = sha256(lokal)
+        if con.execute("SELECT 1 FROM dokumente WHERE id=? AND status='geloescht'", (h,)).fetchone():
+            lokal.unlink()  # in „Prüfen“ gelöscht: Hash bleibt gesperrt
+        con.execute("INSERT OR REPLACE INTO dateien VALUES (?,?,?,?,0)", (key, groesse, mtime, h))
+        con.commit()
+        neu += 1
+    verschwunden = 0
+    if voll:
+        da = {f"{ordner}/{r}" for r, _, _ in liste}
+        for r in con.execute("SELECT nas_pfad FROM dateien WHERE nas_pfad LIKE ? AND verschwunden=0",
+                             (ordner + "/%",)).fetchall():
+            if r["nas_pfad"] not in da:
+                con.execute("UPDATE dateien SET verschwunden=1 WHERE nas_pfad=?", (r["nas_pfad"],))
+                verschwunden += 1
+    con.commit()
+    return {"gefunden": len(liste), "neu": neu, "verschwunden": verschwunden}
+
+
+# ---------- 2 erkennen ----------
+
+def erkennen(cfg, con):
+    for r in con.execute("SELECT * FROM dateien ORDER BY nas_pfad").fetchall():
+        doc_id = r["sha256"]
+        d = db.dok(con, doc_id)
+        if d is None:
+            con.execute("INSERT INTO dokumente (id, nas_pfad, status, aktualisiert) VALUES (?,?,?,?)",
+                        (doc_id, r["nas_pfad"], "neu", db.jetzt()))
+        elif d["nas_pfad"] != r["nas_pfad"] and r["nas_pfad"] not in d["dubletten"]:
+            d["dubletten"].append(r["nas_pfad"])
+            con.execute("UPDATE dokumente SET dubletten=?, version=0 WHERE id=?",
+                        (json.dumps(d["dubletten"]), doc_id))
+    con.commit()
+
+
+# ---------- 3 lesen (mit Cache) ----------
+
+def lesen(cfg, d: dict, korr: dict) -> dict:
+    cache = cfg.arbeit / "lesung" / f"{d['id']}.json"
+    ocr = json.loads(korr["ocr"]) if korr.get("ocr") else None
+    if cache.exists():
+        c = json.loads(cache.read_text(encoding="utf-8"))
+        if c.get("lese_version") == LESE_VERSION and c.get("ocr") == ocr:
+            return c
+    pfad = cfg.originale / d["nas_pfad"]
+    typ = typ_erkennen(pfad)
+    if typ == "leer":
+        erg = {"typ": "unbekannt", "fehler": ["empty"]}
+    elif typ == "pdf":
+        erg = {"typ": "pdf", **pdf.lesen(pfad.read_bytes(), cfg, ocr_erzwingen=bool(ocr),
+                                          dpi=(ocr or {}).get("dpi"), sprachen=(ocr or {}).get("sprachen"))}
+    elif typ == "mail":
+        erg = {"typ": "mail", **mail.lesen(pfad.read_bytes(), cfg, ocr_erzwingen=bool(ocr))}
+    else:
+        erg = {"typ": "unbekannt", "fehler": ["unsupported"]}
+    erg["lese_version"] = LESE_VERSION
+    erg["ocr"] = ocr
+    schreiben.atomar(cache, json.dumps(erg, ensure_ascii=False))
+    erg["neu_gelesen"] = True  # nur im Speicher, nicht im Cache
+    return erg
+
+
+# ---------- 4-6 felder, sortieren, schreiben ----------
+
+def verarbeiten(cfg, con, d: dict) -> str:
+    korr = db.korrekturen(con, d["id"])
+    lesung = lesen(cfg, d, korr)
+    if lesung.pop("neu_gelesen", False) and d.get("verified_at"):
+        d["verified_at"] = None  # Inhalt neu erzeugt -> wieder ungeprüft (OKF)
+    fehler = list(lesung.get("fehler", []))
+    alter_pfad = cfg.ablage / d["md_pfad"] if d.get("md_pfad") else None
+    nas_url = nas.smb_url(cfg, *reversed(d["nas_pfad"].split("/", 1)))
+
+    if set(fehler) & OHNE_MD:
+        if alter_pfad and alter_pfad.exists():
+            alter_pfad.unlink()
+        _speichern(con, d, lesung["typ"], "pruefen", fehler, [], {}, None)
+        return "pruefen"
+
+    if lesung["typ"] == "mail":
+        f, pruefen = felder.mail_felder(lesung["kopf"])
+        voll = "\n".join([lesung["text"]] + [s["text"] for a in lesung["anhaenge"]
+                                             for s in a.get("seiten", [])])
+        if lesung["werbung"] and not korr.get("ablegen"):
+            if alter_pfad and alter_pfad.exists():
+                alter_pfad.unlink()
+            _speichern(con, d, "mail", "ignoriert", [], [], f, None)
+            return "ignoriert"
+    else:
+        erste = lesung["seiten"][0]["text"] if lesung["seiten"] else ""
+        f, pruefen = felder.brief_felder(erste, PurePosixPath(d["nas_pfad"]).name,
+                                        cfg.daten.get("eigene_namen", []))
+        voll = "\n".join(s["text"] for s in lesung["seiten"])
+
+    for k in ("absender", "empfaenger", "datum", "betreff"):
+        if korr.get(k):
+            f[k] = korr[k]
+            if k in pruefen:
+                pruefen.remove(k)
+    f["thema"] = korr.get("thema") or felder.thema(cfg.themen, f.get("absender"),
+                                                   (f.get("betreff") or "") + "\n" + voll)
+    if f.get("datum"):
+        f["jahr"] = f["datum"][:4]
+    else:
+        f["jahr"] = str(date.fromtimestamp((cfg.originale / d["nas_pfad"]).stat().st_mtime).year)
+    if pruefen:
+        fehler.append("fields_missing")
+    if f["thema"] == "Unsortiert" and "thema" not in pruefen:
+        pruefen.append("thema")
+
+    d.update(felder=f, pruefen=pruefen, fehler=",".join(fehler), typ=lesung["typ"], nas_url=nas_url)
+    pfad = schreiben.dokument(cfg, d, lesung, alter_pfad)
+    status = "fertig" if d.get("verified_at") or (not pruefen and not fehler) else "pruefen"
+    _speichern(con, d, lesung["typ"], status, fehler, pruefen, f, str(pfad.relative_to(cfg.ablage)))
+    return status
+
+
+def _speichern(con, d, typ, status, fehler, pruefen, f, md_pfad):
+    con.execute("""UPDATE dokumente SET typ=?, status=?, fehler=?, pruefen=?, felder=?, md_pfad=?,
+                   version=?, versuche=0, verified_at=?, aktualisiert=? WHERE id=?""",
+                (typ, status, ",".join(fehler), json.dumps(pruefen), json.dumps(f, ensure_ascii=False),
+                 md_pfad, SCHREIB_VERSION, d.get("verified_at"), db.jetzt(), d["id"]))
+    con.commit()
+
+
+def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -> dict:
+    con = db.verbinden(cfg.db_pfad)
+    start = db.jetzt()
+    zahlen = {"neu": 0, "verarbeitet": 0, "fertig": 0, "pruefen": 0, "ignoriert": 0, "fehler": 0}
+    if shutil.disk_usage(cfg.home).free < 500 * 1024 * 1024:
+        raise SystemExit("disk_full: weniger als 500 MB frei - Lauf abgebrochen")
+    if not ohne_nas:
+        s = spiegeln(cfg, con, ordner, muster, limit, log)
+        zahlen["neu"] = s["neu"]
+        log(f"Spiegeln: {s['gefunden']} Dateien, {s['neu']} neu kopiert, {s['verschwunden']} auf NAS verschwunden")
+    erkennen(cfg, con)
+
+    # too_large-Platzhalter aus dem Spiegeln
+    for r in con.execute("SELECT id FROM dokumente WHERE id LIKE 'too_large:%' AND status='neu'"):
+        con.execute("UPDATE dokumente SET status='pruefen', fehler='too_large', version=? WHERE id=?",
+                    (SCHREIB_VERSION, r["id"]))
+
+    offen = con.execute("""SELECT id FROM dokumente WHERE status NOT IN ('geloescht')
+                           AND version < ? AND versuche < ?""",
+                        (SCHREIB_VERSION, MAX_VERSUCHE)).fetchall()
+    for r in offen:
+        d = db.dok(con, r["id"])
+        try:
+            status = verarbeiten(cfg, con, d)
+            zahlen[status] += 1
+            zahlen["verarbeitet"] += 1
+            log(f"  {status:9} {d['nas_pfad']}")
+        except Exception as e:
+            zahlen["fehler"] += 1
+            con.execute("UPDATE dokumente SET versuche=versuche+1, status='pruefen', fehler='corrupt' "
+                        "WHERE id=?", (d["id"],))
+            con.commit()
+            log(f"  FEHLER    {d['nas_pfad']}: {e}")
+            (cfg.arbeit / "fehler.log").open("a").write(
+                f"{db.jetzt()} {d['nas_pfad']}\n{traceback.format_exc()}\n")
+
+    docs = [db.dok(con, r["id"]) for r in con.execute(
+        "SELECT id FROM dokumente WHERE md_pfad IS NOT NULL AND status IN ('fertig','pruefen')")]
+    schreiben.indizes(cfg, docs)
+    if zahlen["verarbeitet"] or zahlen["fehler"]:
+        schreiben.log(cfg, [f"**Lauf**: {zahlen['verarbeitet']} verarbeitet ({zahlen['fertig']} fertig, "
+                            f"{zahlen['pruefen']} prüfen, {zahlen['ignoriert']} ignoriert), "
+                            f"{zahlen['fehler']} Fehler."])
+    con.execute("INSERT INTO laeufe VALUES (?,?,?)", (start, db.jetzt(), json.dumps(zahlen)))
+    con.commit()
+    log(f"Fertig: {zahlen}")
+    return zahlen

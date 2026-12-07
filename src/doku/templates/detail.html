@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% block inhalt %}
+<div class="zeile"><a href="/pruefen">← Prüfen</a><span class="tag {{ d.status }}">{{ d.status }}</span>
+{% for g in d.gruende %}<span class="tag grund">{{ g }}</span>{% endfor %}
+<span class="muted">{{ d.nas_pfad }}{% if d.dubletten %} (+{{ d.dubletten|length }} Dublette){% endif %}</span></div>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+<div>{% if ist_pdf %}<iframe src="/original/{{ d.id }}" style="width:100%;height:80vh;border:1px solid var(--border);border-radius:8px"></iframe>
+{% else %}<iframe src="/original/{{ d.id }}" style="width:100%;height:80vh;border:1px solid var(--border);border-radius:8px;background:var(--panel)"></iframe>{% endif %}</div>
+<div>
+<form method="post" action="/dok/{{ d.id }}/felder" style="display:grid;grid-template-columns:110px 1fr;gap:6px;align-items:center">
+{% for k,label in [('absender','Absender'),('empfaenger','Empfänger'),('datum','Datum (JJJJ-MM-TT)'),('betreff','Betreff')] %}
+<label>{{ label }}{% if k in d.pruefen %} ⚠{% endif %}</label><input name="{{ k }}" value="{{ korr.get(k) or d.felder.get(k) or '' }}">
+{% endfor %}
+<label>Thema</label><select name="thema">{% for t in themen %}<option {{ 'selected' if t==(korr.get('thema') or d.felder.thema) }}>{{ t }}</option>{% endfor %}</select>
+<span></span><div class="zeile" style="margin:4px 0 0"><button class="primaer">Speichern</button></div>
+</form>
+<div class="zeile" style="margin-top:12px">
+<form method="post" action="/dok/{{ d.id }}/geprueft"><button>✓ Geprüft</button></form>
+<form method="post" action="/dok/{{ d.id }}/ocr" class="zeile" style="margin:0">
+<select name="dpi"><option>300</option><option selected>400</option><option>600</option></select>
+<select name="sprachen"><option>deu+eng</option><option>deu</option></select><button>OCR anstoßen</button></form>
+{% if d.status=='ignoriert' %}<form method="post" action="/dok/{{ d.id }}/ablegen"><button>Doch ablegen</button></form>{% endif %}
+<form method="post" action="/dok/{{ d.id }}/loeschen" onsubmit="return confirm('Datei aus der Ablage löschen und Hash sperren? Das Original auf dem NAS bleibt.')"><button class="gefahr">Löschen</button></form>
+</div>
+{% if d.md_pfad %}<p class="muted">{{ d.md_pfad }}</p>{% endif %}
+<pre style="white-space:pre-wrap;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px;max-height:55vh;overflow:auto">{{ md or '(keine .md erzeugt)' }}</pre>
+</div></div>
+{% endblock %}

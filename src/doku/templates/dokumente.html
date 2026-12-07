@@ -1,0 +1,18 @@
+{% extends "base.html" %}{% block inhalt %}
+<form class="zeile" method="get">
+  <input name="q" value="{{ q }}" placeholder="Suche (Absender, Betreff, Datei)" size="34">
+  <select name="status"><option value="">alle</option>
+  {% for s in ['fertig','pruefen','ignoriert','geloescht'] %}<option {{ 'selected' if s==status }}>{{ s }}</option>{% endfor %}</select>
+  <button>Filtern</button>
+  <span class="muted">{% for k,v in zaehl.items() if k!='neu' %}{{ k }}: {{ v }} · {% endfor %}</span>
+  <span style="flex:1"></span>
+  {% if letzter %}<span class="muted">letzter Lauf {{ letzter.ende[:16].replace('T',' ') }}</span>{% endif %}
+</form>
+<form method="post" action="/lauf" class="zeile"><button class="primaer" {{ 'disabled' if laeuft }}>{{ 'Lauf läuft …' if laeuft else 'Lauf starten' }}</button></form>
+<table><tr><th>Datum</th><th>Absender</th><th>Betreff</th><th>Thema</th><th>Typ</th><th>Status</th></tr>
+{% for d in docs %}<tr>
+<td>{{ d.felder.datum or '' }}</td><td>{{ d.felder.absender or '' }}</td>
+<td><a href="/dok/{{ d.id }}">{{ d.felder.betreff or d.nas_pfad.split('/')[-1] }}</a></td>
+<td>{{ d.felder.thema or '' }}</td><td>{{ d.typ or '' }}</td><td><span class="tag {{ d.status }}">{{ d.status }}</span></td>
+</tr>{% endfor %}</table>
+{% endblock %}
