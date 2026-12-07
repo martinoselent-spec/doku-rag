@@ -4,7 +4,7 @@ Stand 07.12.2026, Fassung 3.5 (Themen-Wiki nach Karpathy als Ergänzung in Modul
 
 **Neu gegenüber Fassung 2:** Wir fangen klein an. Modul 1 macht nur eines: Schreiben und E-Mails vom NAS in saubere, sortierte Markdown-Dateien umwandeln. Keine Suche, keine Embeddings, kein LLM. Der bisherige Hybrid-/RAG-Plan wird zu späteren Modulen (Abschnitt 11).
 
-**Neu in 3.5:** Modul 3 bekommt zusätzlich zur exakten Suche ein **Themen-Wiki** nach dem Muster „LLM Wiki“ von Andrej Karpathy: Ein LLM pflegt je Thema und Jahr eine Wiki-Seite (z. B. „Versicherungen 2024“), die auf die Originaldokumente verweist. Das ersetzt das bisher für später geplante Themengedächtnis. Module 1 und 2 bleiben unverändert. Betroffen sind die Abschnitte 9, 11 und 12.
+**Neu in 3.5:** Modul 3 bekommt zusätzlich zur exakten Suche ein **Themen-Wiki** nach dem Muster „LLM Wiki“ von Andrej Karpathy: Ein LLM pflegt je Thema und Jahr eine Wiki-Seite (z. B. „Versicherungen 2024“), die auf die Originaldokumente verweist. Das ersetzt das bisher für später geplante Themengedächtnis. Module 1 und 2 bleiben unverändert. Betroffen sind die Abschnitte 9, 11 und 12. Außerdem neu: Google Drive (Tagesbuddy) als Option für eine zweite Quelle.
 
 **Neu in 3.1:** Die `.md`-Dateien folgen von Anfang an dem **Open Knowledge Format (OKF) v0.3** (ursprünglich Google, Spezifikation: [SPEC.md](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)). Die `Ablage/` ist ein OKF-Bundle und zugleich ein Obsidian-Vault. Betroffen sind die Abschnitte 2, 4, 5, 6, 8 und 10.
 
@@ -439,6 +439,7 @@ Jede Wiki-Seite ist ein OKF-Konzept (`type: Thema`) mit festen Abschnitten, z. B
 ### Später
 
 - **Modul 4 – Abfrage:** Fragen an die Dokumente, Hybrid-Suche (Vektor + Volltext, Reranker), Antwort mit Quellen über Colibri. Überblicksfragen zuerst aus dem Themen-Wiki (3b), genaue Werte immer aus der exakten Suche (3a).
+- **Option – Google Drive (Tagesbuddy) als zweite Quelle:** Tagesbuddy sortiert schon Dokumente automatisch in eine Ablage in Google Drive. Diese Ablage kann später neben dem NAS als zusätzliche Quelle angebunden werden (nur lesen, z. B. per `rclone`-Spiegel nach `originale/drive/`). Das Thema, das Tagesbuddy vergeben hat, geht als Vorschlag in die Sortierung ein (Stufe 5) und zählt wie ein starker Stichworttreffer. Gleiche Dateien in beiden Quellen erkennt der SHA-256 als Dublette. „Prüfen“ bleibt dabei an einer Stelle, in der Weboberfläche; in Drive gibt es keinen eigenen Prüfen-Ordner, weil OCR-, Feld- und Werteprobleme erst in doku-rag erkannt werden.
 - **Option – getrennte Anlage-PDFs:** falls doch einmal Brief und Anlage als zwei Dateien kommen: Vorschläge und Bestätigung in „Prüfen“.
 
 ### Bewertung: kleines oder großes LLM für Modul 3?
@@ -486,6 +487,7 @@ Das Modell bleibt in jedem Fall über `config.toml` austauschbar (`base_url` + `
 |---|---|---|
 | 12 | Wiki nach Karpathy | Ja, als Ergänzung: Modul 3 hat zusätzlich zur exakten Suche (3a) ein Themen-Wiki je Thema und Jahr (3b). Das ersetzt das bisherige Modul 5 „Themengedächtnis“. Module 1 und 2 bleiben unverändert. |
 | 13 | Zuschnitt der Wiki-Seiten | je Thema und Jahr (z. B. „Versicherungen 2024“), dazu je Thema eine Überblicksseite über alle Jahre. |
+| 14 | Google Drive / Tagesbuddy | NAS bleibt Hauptquelle; die Drive-Ablage von Tagesbuddy kommt später als Option für eine zweite Quelle dazu (Abschnitt 11, „Später“). „Prüfen“ bleibt nur in der Weboberfläche. |
 
 **Noch offen**
 
