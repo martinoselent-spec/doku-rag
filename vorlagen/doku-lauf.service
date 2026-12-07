@@ -1,0 +1,7 @@
+[Unit]
+Description=doku-rag Lauf (NAS -> Ablage)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/KNOW/doku-rag
+ExecStart=%h/.local/bin/uv run doku lauf
