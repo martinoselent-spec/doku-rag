@@ -1,8 +1,10 @@
 # doku-rag – Plan Modul 1: Dokumente in Markdown umwandeln
 
-Stand 05.12.2026, Fassung 3.4 (Ablage nur auf dem Laptop, „Prüfen“ als zentrale Stelle, neue Modulaufteilung, LLM-Bewertung für Modul 3). Noch kein Code, nur Plan zur Besprechung.
+Stand 07.12.2026, Fassung 3.5 (Themen-Wiki nach Karpathy als Ergänzung in Modul 3). Noch kein Code, nur Plan zur Besprechung.
 
 **Neu gegenüber Fassung 2:** Wir fangen klein an. Modul 1 macht nur eines: Schreiben und E-Mails vom NAS in saubere, sortierte Markdown-Dateien umwandeln. Keine Suche, keine Embeddings, kein LLM. Der bisherige Hybrid-/RAG-Plan wird zu späteren Modulen (Abschnitt 11).
+
+**Neu in 3.5:** Modul 3 bekommt zusätzlich zur exakten Suche ein **Themen-Wiki** nach dem Muster „LLM Wiki“ von Andrej Karpathy: Ein LLM pflegt je Thema und Jahr eine Wiki-Seite (z. B. „Versicherungen 2024“), die auf die Originaldokumente verweist. Das ersetzt das bisher für später geplante Themengedächtnis. Module 1 und 2 bleiben unverändert. Betroffen sind die Abschnitte 9, 11 und 12.
 
 **Neu in 3.1:** Die `.md`-Dateien folgen von Anfang an dem **Open Knowledge Format (OKF) v0.3** (ursprünglich Google, Spezifikation: [SPEC.md](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)). Die `Ablage/` ist ein OKF-Bundle und zugleich ein Obsidian-Vault. Betroffen sind die Abschnitte 2, 4, 5, 6, 8 und 10.
 
@@ -342,6 +344,7 @@ Aufbau wie die bewährte LightRAG-Oberfläche: eine Leiste mit Reitern oben, dar
 | **Ignoriert** | erkannte Werbung/Newsletter, „doch ablegen“ | 1 |
 | **Aliase** | Personen und Organisationen mit ihren Schreibweisen, zusammenführen / trennen | 2 |
 | **Wissensgraph** | Beziehungen als Graph, wie in LightRAG | 3 |
+| **Wiki** | Themen-Wiki-Seiten lesen, Änderungen seit dem letzten Lauf, Aussage als falsch melden (→ „Prüfen“) | 3 |
 | **Abfrage** | Fragen an die Dokumente mit Quellen | 4 |
 
 „Prüfen“ zeigt Fälle aus allen Modulen in einer Liste, mit einer Spalte „Modul“ und einem Filter.
@@ -383,17 +386,59 @@ Werkzeuge: Regeln und kleine Bibliotheken (`dateparser`, `babel`, Regex, IBAN-Pr
 
 **Ergebnis von Modul 2:** normalisierte Werte und Aliase.
 
-### Modul 3 – Verarbeitung: Chunks, Embeddings, Beziehungen
+### Modul 3 – Verarbeitung: Chunks, Embeddings, Beziehungen, Themen-Wiki
+
+Modul 3 hat zwei Teile, die nebeneinander stehen: **3a exakte Suche** (Chunks, Embeddings, Beziehungen mit Belegen) und **3b Themen-Wiki**. 3a ist die Grundlage und kommt zuerst; 3b baut darauf auf und kann jederzeit abgeschaltet oder komplett neu erzeugt werden.
+
+#### 3a – Exakte Suche
+
 
 - **Chunks:** Teilen an natürlichen Grenzen (Seite, Absatz, Tabelle, Mailzitat, Anhang), ca. 400–600 Tokens; Logik aus dem alten `chunks.py`. Kein LLM nötig.
 - **Embeddings:** bge-m3 lokal auf dem Laptop (4 GB GPU reicht), Cache je Text-Hash, Vektoren in Qdrant auf dem Laptop. Kein LLM nötig; das Embedding-Modell muss vor dem ersten Lauf feststehen, ein Wechsel heißt alles neu rechnen.
 - **Beziehungen:** Ein LLM liest jedes Dokument und schreibt Beziehungen als JSON, z. B. „Schreiben A *antwortet auf* Schreiben B“, „Vertrag *gehört zu* Versicherung X“, „Bescheid *setzt Frist bis* Datum“. Personen und Organisationen kommen fest aus den Aliasen von Modul 2, damit keine neuen Dubletten entstehen. Speicher: als Links in den OKF-Seiten, zusätzlich eine Graph-Datenbank auf dem Laptop nur falls nötig. LightRAG selbst ist als Werkzeug für diesen Schritt eine Option, die man gegen eine eigene schlanke Lösung testen kann.
+- **Belege:** Jede Beziehung trägt die wörtliche Textstelle und die Seite, aus der sie stammt. Ohne Beleg wird sie nicht gespeichert.
 - Unsichere oder widersprüchliche Beziehungen → „Prüfen“.
+
+#### 3b – Themen-Wiki (nach Karpathy „LLM Wiki“)
+
+**Idee:** Andrej Karpathy beschreibt in seinem „LLM Wiki“ ([Gist](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)) einen Gegenentwurf zum reinen RAG: Statt bei jeder Frage wieder lose Textstücke zu suchen, pflegt ein LLM eine fortlaufende Sammlung von Markdown-Seiten, in der das Wissen aus den Quellen schon zusammengeführt ist. Es gibt drei Schichten: die **Rohquellen** (werden nie verändert), das **Wiki** (schreibt das LLM) und eine **Regeldatei**, die festlegt, wie das Wiki aufgebaut ist. Dazu drei Tätigkeiten: **Einpflegen** (neue Quelle → betroffene Seiten fortschreiben), **Fragen** (Antwort aus dem Wiki) und **Aufräumen** (Widersprüche, veraltete Aussagen, tote Links finden). Das passt fast genau auf diesen Plan: Die Rohquellen sind `originale/` und die `.md` aus Modul 1, `index.md` und `log.md` gibt es durch OKF schon, und das Wiki ist dein **Themen-Gedächtnis** (wie bei Tagesbuddy).
+
+**Warum zusätzlich und nicht statt 3a:** Ein Wiki ist eine Zusammenfassung, und beim Zusammenfassen formuliert ein LLM um. Bei Beträgen, Daten, Fristen, IBAN und Vertrags- oder Aktenzeichen darf aber nichts umformuliert werden. Deshalb bleibt die exakte Suche mit Belegen die verlässliche Quelle für Einzelwerte; das Wiki liefert den Überblick („Was läuft bei meinen Versicherungen 2024, was ist offen, was hat sich geändert?“) und führt über seine Links zu den Originalen.
+
+**Aufbau:**
+```
+Ablage/
+  wiki/
+    index.md                    OKF-Liste aller Wiki-Seiten
+    regeln.md                   die „Regeldatei“: Aufbau der Seiten, Stil, was nie umformuliert wird
+    2024/
+      Versicherungen-2024.md    type: Thema, eine Seite je Thema und Jahr
+      Behörden-2024.md
+    Versicherungen.md           Überblick über alle Jahre (verlinkt die Jahresseiten)
+```
+Jede Wiki-Seite ist ein OKF-Konzept (`type: Thema`) mit festen Abschnitten, z. B. *Überblick*, *Verträge und Konten*, *Verlauf* (nach Datum), *Offen / Fristen*, *Widersprüche*, *Notizen*. Der Abschnitt `# Notizen` gehört dir und wird nie überschrieben, wie bei den Dokumenten.
+
+**Regeln, damit das Wiki nichts verfälscht:**
+1. **Jede Aussage hat einen Link** auf das Dokument (und die Seite), aus dem sie stammt. Aussagen ohne Link werden beim Schreiben verworfen.
+2. **Exakte Werte schreibt nicht das LLM, sondern das Programm.** Das LLM setzt nur einen Platzhalter auf einen normalisierten Wert aus Modul 2 (`x-doku-werte`), z. B. `{{wert:a1b2c3#4}}`; das Programm füllt ihn mit dem Wert und dem Link zur Fundstelle. Steht danach im Fließtext trotzdem ein Betrag, Datum oder eine Nummer, die es in den Werten der verlinkten Dokumente nicht gibt, kommt die Seite nach „Prüfen“.
+3. **Personen und Organisationen** kommen aus den Aliasen von Modul 2 und werden auf deren Seiten verlinkt.
+4. **Das LLM ändert nur die Seiten, die ein neues Dokument betrifft**, und schreibt in `log.md`, welche Seite es wegen welchen Dokuments geändert hat. Die Ablage steht ohnehin in einem lokalen Git, also ist jede Änderung nachvollziehbar und zurückholbar.
+5. **Das Wiki ist abgeleitet.** Es lässt sich jederzeit aus den Dokumenten neu erzeugen, z. B. nach einem Modellwechsel. Deine Notizen und Korrekturen bleiben dabei erhalten.
+
+**Ablauf:**
+- *Einpflegen:* Nach jedem Lauf von 3a sammelt das Programm die neuen Dokumente je Thema und Jahr. Das LLM bekommt die bisherige Wiki-Seite, die neuen Dokumente mit ihren Werten und Beziehungen sowie `regeln.md` und schreibt die Seite fort. Läuft als Stapel, z. B. nachts; bei ca. 10 Dokumenten pro Tag sind das wenige Seiten.
+- *Aufräumen:* Einmal pro Woche prüft ein Lauf alle Seiten: tote Links, Aussagen ohne Beleg, Werte, die nicht zu den Dokumenten passen, Widersprüche zwischen Dokumenten (z. B. zwei verschiedene Beiträge für denselben Vertrag), abgelaufene Fristen. Funde → „Prüfen“.
+- *Fragen (Modul 4):* Überblicksfragen beantwortet zuerst das Wiki; sobald es um einen genauen Wert geht, holt Modul 4 ihn über die exakte Suche aus dem Originaltext.
+
+**Modell:** Ein gutes Wiki braucht ein starkes Modell. Es muss viele Dokumente gleichzeitig im Blick behalten, Zusammenhänge über Monate erkennen und eine bestehende Seite sauber fortschreiben statt sie neu zu erfinden. Der Modelltest auf dem Laptop (06.12.2026, 30 Altdokumente) hat gezeigt, dass `qwen3:4b-instruct-2507` für die Auswertung einzelner Dokumente gut reicht (31 s je Dokument, 100 % gültiges JSON, 90 % wörtliche Belege). Für das Wiki reicht ein 4B-Modell aber vermutlich nicht; dokumentübergreifende Aufgaben wurden noch nicht getestet. Das Wiki läuft deshalb auf dem Gaming-PC mit dem größten Modell, das dort stabil läuft (30B-A3B, 35B-A3B oder 125B über Colibri). Weil es nachts als Stapel läuft, ist Geschwindigkeit zweitrangig.
+
+**Test vor dem Bau:** Für zwei bis drei Themen (z. B. Versicherungen und Behörden, je ein Jahr) mit jedem Kandidatenmodell eine Wiki-Seite erzeugen. Bewerten: Stimmen alle Aussagen mit den Links überein? Fehlt Wichtiges? Werden Fristen und Widersprüche gefunden? Hält sich das Modell an die Platzhalter für Werte? Erst danach wird 3b gebaut.
+
+**Ergebnis von Modul 3:** Chunks, Embeddings und Beziehungen mit Belegen für exakte Treffer, dazu ein Themen-Wiki je Thema und Jahr mit Links auf die Originale.
 
 ### Später
 
-- **Modul 4 – Abfrage:** Fragen an die Dokumente, Hybrid-Suche (Vektor + Volltext, Reranker), Antwort mit Quellen über Colibri.
-- **Modul 5 – Themengedächtnis:** je Thema eine fortgeschriebene Zusammenfassung als OKF-Konzept (`type: Thema`).
+- **Modul 4 – Abfrage:** Fragen an die Dokumente, Hybrid-Suche (Vektor + Volltext, Reranker), Antwort mit Quellen über Colibri. Überblicksfragen zuerst aus dem Themen-Wiki (3b), genaue Werte immer aus der exakten Suche (3a).
 - **Option – getrennte Anlage-PDFs:** falls doch einmal Brief und Anlage als zwei Dateien kommen: Vorschläge und Bestätigung in „Prüfen“.
 
 ### Bewertung: kleines oder großes LLM für Modul 3?
@@ -403,6 +448,7 @@ Werkzeuge: Regeln und kleine Bibliotheken (`dateparser`, `babel`, Regex, IBAN-Pr
 | Chunks | nein | Regeln |
 | Embeddings | nein (Embedding-Modell) | bge-m3 auf dem Laptop |
 | Beziehungen | ja | siehe unten |
+| Themen-Wiki (3b) | ja, stark | größtes stabiles Modell auf dem Gaming-PC, nachts als Stapel; 4B reicht vermutlich nicht |
 | (Modul 2) Normalisierung, Aliase | kaum | Regeln; kleines Modell für Zweifelsfälle reicht |
 
 **Kleines Modell** (Qwen3-30B-A3B-Instruct oder Qwen3.6-35B-A3B, Mixture-of-Experts mit ca. 3 B aktiven Parametern): LightRAG nennt Qwen3-30B-A3B-Instruct als „vernünftiges Minimum“ für die Beziehungsextraktion und empfiehlt dafür ein Modell **ohne Denkmodus**. In int4 ca. 18–20 GB, passt in 11 GB VRAM + RAM des Gaming-PCs und läuft dort zügig. Gut bei klaren Fakten (wer, was, wann, Betrag, Frist), schwächer bei indirekten Bezügen über mehrere Schreiben hinweg und bei langen, unordentlichen Dokumenten.
@@ -432,9 +478,17 @@ Das Modell bleibt in jedem Fall über `config.toml` austauschbar (`base_url` + `
 | 8 | Typnamen | deutsch: `Brief`, `E-Mail`. |
 | 9 | Original-PDFs im Vault | in Ordnung. |
 | 10 | Nachbearbeitung | alles Unsaubere in „Prüfen“ (Human-in-the-loop) für alle Module; Oberfläche im Stil von LightRAG. |
-| 11 | Modulaufteilung | 1 Umwandlung, 2 Normalisierung + Aliase, 3 Chunks + Embeddings + Beziehungen, danach Abfrage und Themengedächtnis. |
+| 11 | Modulaufteilung | 1 Umwandlung, 2 Normalisierung + Aliase, 3 Chunks + Embeddings + Beziehungen, danach Abfrage und Themengedächtnis. (Am 07.12. geändert, siehe Nr. 12.) |
+
+**Beantwortet am 07.12.2026**
+
+| Nr. | Frage | Entscheidung |
+|---|---|---|
+| 12 | Wiki nach Karpathy | Ja, als Ergänzung: Modul 3 hat zusätzlich zur exakten Suche (3a) ein Themen-Wiki je Thema und Jahr (3b). Das ersetzt das bisherige Modul 5 „Themengedächtnis“. Module 1 und 2 bleiben unverändert. |
 
 **Noch offen**
 
 1. **NAS-Konto:** am besten ein eigenes Konto mit **nur Leserechten** auf `share/inbox`. Der Name `ls220d692` deutet auf eine Buffalo LinkStation LS220D hin; dort beim Einrichten prüfen, welche SMB-Version das NAS kann (beim Mounten ggf. `vers=2.0` angeben).
 2. **LLM für Modul 3:** wird per Messung entschieden (Abschnitt 11), sobald Modul 2 steht.
+3. **Modell für das Themen-Wiki:** Test an zwei bis drei Themen (Abschnitt 11, 3b), sobald der Gaming-PC stabil läuft.
+4. **Zuschnitt der Wiki-Seiten:** je Thema und Jahr (Vorschlag) oder je Thema über alle Jahre; dazu, ob einzelne Verträge (z. B. Kfz-Versicherung) eine eigene Seite bekommen.
