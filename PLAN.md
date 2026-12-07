@@ -485,10 +485,11 @@ Das Modell bleibt in jedem Fall über `config.toml` austauschbar (`base_url` + `
 | Nr. | Frage | Entscheidung |
 |---|---|---|
 | 12 | Wiki nach Karpathy | Ja, als Ergänzung: Modul 3 hat zusätzlich zur exakten Suche (3a) ein Themen-Wiki je Thema und Jahr (3b). Das ersetzt das bisherige Modul 5 „Themengedächtnis“. Module 1 und 2 bleiben unverändert. |
+| 13 | Zuschnitt der Wiki-Seiten | je Thema und Jahr (z. B. „Versicherungen 2024“), dazu je Thema eine Überblicksseite über alle Jahre. |
 
 **Noch offen**
 
 1. **NAS-Konto:** am besten ein eigenes Konto mit **nur Leserechten** auf `share/inbox`. Der Name `ls220d692` deutet auf eine Buffalo LinkStation LS220D hin; dort beim Einrichten prüfen, welche SMB-Version das NAS kann (beim Mounten ggf. `vers=2.0` angeben).
 2. **LLM für Modul 3:** wird per Messung entschieden (Abschnitt 11), sobald Modul 2 steht.
 3. **Modell für das Themen-Wiki:** Test an zwei bis drei Themen (Abschnitt 11, 3b), sobald der Gaming-PC stabil läuft.
-4. **Zuschnitt der Wiki-Seiten:** je Thema und Jahr (Vorschlag) oder je Thema über alle Jahre; dazu, ob einzelne Verträge (z. B. Kfz-Versicherung) eine eigene Seite bekommen.
+4. **Eigene Wiki-Seiten für einzelne Verträge:** ob z. B. die Kfz-Versicherung zusätzlich zur Seite „Versicherungen 2024“ eine eigene Seite bekommt.
