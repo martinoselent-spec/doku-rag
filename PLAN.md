@@ -1,8 +1,10 @@
 # doku-rag – Plan Modul 1: Dokumente in Markdown umwandeln
 
-Stand 07.12.2026, Fassung 3.5 (Themen-Wiki nach Karpathy als Ergänzung in Modul 3). Noch kein Code, nur Plan zur Besprechung.
+Stand 08.12.2026, Fassung 3.6 (Kensaku als optionale Schnellsuche über die Ablage). Noch kein Code, nur Plan zur Besprechung.
 
 **Neu gegenüber Fassung 2:** Wir fangen klein an. Modul 1 macht nur eines: Schreiben und E-Mails vom NAS in saubere, sortierte Markdown-Dateien umwandeln. Keine Suche, keine Embeddings, kein LLM. Der bisherige Hybrid-/RAG-Plan wird zu späteren Modulen (Abschnitt 11).
+
+**Neu in 3.6:** **Kensaku** ([yjid/kensaku](https://github.com/yjid/kensaku), MIT) kommt als **optionale, parallele Schnellsuche** über den Ordner `Ablage/` auf dem Laptop dazu (Abschnitt 11, „Später“, und Entscheidung Nr. 15). Es durchsucht die fertigen `.md`-Dateien, ersetzt aber weder Modul 1 noch Modul 3. Module 1 bis 3 bleiben unverändert.
 
 **Neu in 3.5:** Modul 3 bekommt zusätzlich zur exakten Suche ein **Themen-Wiki** nach dem Muster „LLM Wiki“ von Andrej Karpathy: Ein LLM pflegt je Thema und Jahr eine Wiki-Seite (z. B. „Versicherungen 2024“), die auf die Originaldokumente verweist. Das ersetzt das bisher für später geplante Themengedächtnis. Module 1 und 2 bleiben unverändert. Betroffen sind die Abschnitte 9, 11 und 12. Außerdem neu: Google Drive (Tagesbuddy) als Option für eine zweite Quelle.
 
@@ -440,6 +442,15 @@ Jede Wiki-Seite ist ein OKF-Konzept (`type: Thema`) mit festen Abschnitten, z. B
 
 - **Modul 4 – Abfrage:** Fragen an die Dokumente, Hybrid-Suche (Vektor + Volltext, Reranker), Antwort mit Quellen über Colibri. Überblicksfragen zuerst aus dem Themen-Wiki (3b), genaue Werte immer aus der exakten Suche (3a).
 - **Option – Google Drive (Tagesbuddy) als zweite Quelle:** Tagesbuddy sortiert schon Dokumente automatisch in eine Ablage in Google Drive. Diese Ablage kann später neben dem NAS als zusätzliche Quelle angebunden werden (nur lesen, z. B. per `rclone`-Spiegel nach `originale/drive/`). Das Thema, das Tagesbuddy vergeben hat, geht als Vorschlag in die Sortierung ein (Stufe 5) und zählt wie ein starker Stichworttreffer. Gleiche Dateien in beiden Quellen erkennt der SHA-256 als Dublette. „Prüfen“ bleibt dabei an einer Stelle, in der Weboberfläche; in Drive gibt es keinen eigenen Prüfen-Ordner, weil OCR-, Feld- und Werteprobleme erst in doku-rag erkannt werden.
+- **Option – Kensaku als Schnellsuche über die Ablage:** [Kensaku](https://github.com/yjid/kensaku) ist eine freie Desktop-Dateisuche (MIT-Lizenz, Windows, macOS, Linux als `.AppImage`/`.deb`/`.rpm`). Laut README arbeitet sie nur lokal, indiziert ausgewählte Ordner fortlaufend, sucht nach Dateinamen, Textinhalt und Bedeutung (semantische Suche), liest PDF, Office- und Textdateien, hat OCR (PP-OCRv6, wahlweise Tesseract) und bietet über `kensaku-cli mcp` eine MCP-Schnittstelle (standardmäßig nur lesend), sodass auch ein Agent darin suchen kann.
+  - **Einsatz:** auf dem Laptop, beobachteter Ordner ist nur `~/doku/Ablage` (die fertigen `.md` aus Modul 1, dazu bei Bedarf `originale/`). Sie läuft **parallel** neben der Pipeline und liest nur; sie schreibt nichts in die Ablage und nichts in `doku.sqlite`.
+  - **Was sie nicht ersetzt:** Kensaku vergibt keine Indexfelder (Absender, Empfänger, Datum, Betreff), führt keine „Prüfen“-Liste, kennt keine Normalisierung oder Aliase, findet keine Beziehungen mit Belegen und pflegt kein Themen-Wiki. Modul 1 (Umwandlung, Sortierung, OCR, Prüfen) und Modul 3 (exakte Suche, Beziehungen, Wiki) bleiben genau wie geplant. Kensaku ist ein bequemes „schnell mal etwas finden“, bis Modul 3 und 4 stehen, und danach eine zweite Suche zum Gegenprüfen.
+  - **Nicht belegt, vor Nutzung kurz testen:**
+    1. **Deutsche OCR:** Das README nennt ausdrücklich nur Chinesisch, Japanisch und Koreanisch und allgemein lateinische Schrift; Deutsch (Umlaute, ß, Amtsdeutsch) ist nicht belegt. Für die `.md`-Dateien spielt das kaum eine Rolle, weil Modul 1 die OCR schon macht. Nur wenn Kensaku auch `originale/` durchsuchen soll, an fünf bis zehn deutschen Scans prüfen.
+    2. **Servertauglichkeit:** Kensaku ist eine Desktop-App; ein Betrieb ohne Bildschirm (headless, als Dienst) ist im README nicht beschrieben. Es gibt `kensaku-cli` (`search`, `state`, `serve` nur auf localhost mit Token), ob das ohne laufende Oberfläche dauerhaft indiziert, ist offen. Auf dem Laptop mit Desktop ist das unkritisch; für einen Betrieb als Dienst erst testen.
+    3. **Mails (`.eml`):** im README nicht als Format genannt. Für die Ablage egal, weil Mails dort schon als `.md` liegen.
+    4. **Semantische Suche auf Deutsch:** Das verwendete Modell nennt das README nicht; an ein paar deutschen Suchfragen gegen die Ablage prüfen.
+  - **Test (ca. eine Stunde):** AppImage auf dem Laptop installieren, nur `~/doku/Ablage` (bzw. bis Modul 1 läuft: einige Testdateien) als Ordner eintragen, zehn typische Suchen (Name, Betrag, Vertragsnummer, „Kündigung Kfz-Versicherung“) und einen MCP-Aufruf ausprobieren. Taugt es nicht, wird es einfach wieder entfernt; der Plan hängt nicht davon ab.
 - **Option – getrennte Anlage-PDFs:** falls doch einmal Brief und Anlage als zwei Dateien kommen: Vorschläge und Bestätigung in „Prüfen“.
 
 ### Bewertung: kleines oder großes LLM für Modul 3?
@@ -489,9 +500,16 @@ Das Modell bleibt in jedem Fall über `config.toml` austauschbar (`base_url` + `
 | 13 | Zuschnitt der Wiki-Seiten | je Thema und Jahr (z. B. „Versicherungen 2024“), dazu je Thema eine Überblicksseite über alle Jahre. |
 | 14 | Google Drive / Tagesbuddy | NAS bleibt Hauptquelle; die Drive-Ablage von Tagesbuddy kommt später als Option für eine zweite Quelle dazu (Abschnitt 11, „Später“). „Prüfen“ bleibt nur in der Weboberfläche. |
 
+**Beantwortet am 08.12.2026**
+
+| Nr. | Frage | Entscheidung |
+|---|---|---|
+| 15 | Kensaku | Ja, als optionale, parallele Schnellsuche über `~/doku/Ablage` auf dem Laptop (nur lesend). Ersetzt weder Modul 1 noch Modul 3 (keine Felder, keine Prüfen-Liste, keine Beziehungen, kein Wiki). Deutsche OCR und Betrieb ohne Desktop sind im README nicht belegt und werden vor der Nutzung kurz getestet (Abschnitt 11, „Später“). |
+
 **Noch offen**
 
 1. **NAS-Konto:** am besten ein eigenes Konto mit **nur Leserechten** auf `share/inbox`. Der Name `ls220d692` deutet auf eine Buffalo LinkStation LS220D hin; dort beim Einrichten prüfen, welche SMB-Version das NAS kann (beim Mounten ggf. `vers=2.0` angeben).
 2. **LLM für Modul 3:** wird per Messung entschieden (Abschnitt 11), sobald Modul 2 steht.
 3. **Modell für das Themen-Wiki:** Test an zwei bis drei Themen (Abschnitt 11, 3b), sobald der Gaming-PC stabil läuft.
 4. **Eigene Wiki-Seiten für einzelne Verträge:** ob z. B. die Kfz-Versicherung zusätzlich zur Seite „Versicherungen 2024“ eine eigene Seite bekommt.
+5. **Kensaku-Test:** deutsche Suche, semantische Treffer und MCP an der Ablage prüfen (ca. eine Stunde, Abschnitt 11).
