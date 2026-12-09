@@ -1,10 +1,17 @@
 {% extends "base.html" %}{% block inhalt %}
-<p class="muted">{{ docs|length }} offene Fälle. Klick auf einen Fall öffnet Original und Felder.</p>
-<table><tr><th>Datum</th><th>Absender</th><th>Betreff / Datei</th><th>Thema</th><th>Grund</th><th>Modul</th></tr>
+<form method="post" action="/pruefen/thema">
+<div class="zeile"><span class="muted">{{ docs|length }} offene Fälle. Klick auf einen Fall öffnet Original und Felder.</span>
+<span style="flex:1"></span>
+<span class="muted">Markierte</span><select name="thema">{% for t in themen %}<option>{{ t }}</option>{% endfor %}</select>
+<button>Thema zuweisen</button></div>
+<table><tr><th><input type="checkbox" onclick="document.querySelectorAll('input[name=ids]').forEach(c=>c.checked=this.checked)"></th>
+<th>Datum</th><th>Absender</th><th>Betreff / Datei</th><th>Thema</th><th>Grund</th><th>Modul</th></tr>
 {% for d in docs %}<tr>
+<td><input type="checkbox" name="ids" value="{{ d.id }}"></td>
 <td>{{ d.felder.datum or '–' }}</td><td>{{ d.felder.absender or '–' }}</td>
 <td><a href="/dok/{{ d.id }}">{{ d.felder.betreff or d.nas_pfad.split('/')[-1] }}</a></td>
 <td>{{ d.felder.thema or '–' }}</td>
 <td>{% for g in d.gruende %}<span class="tag grund">{{ g }}</span>{% endfor %}</td><td>1</td>
 </tr>{% endfor %}</table>
+</form>
 {% endblock %}

@@ -132,8 +132,11 @@ def dokument(cfg, d: dict, lesung: dict, alter_pfad: Path | None) -> Path:
     if mtime:
         sources[0]["last_modified"] = mtime
     for a in anh:
-        sources.append({"id": f"anhang-{a['nr']}", "resource": link,
-                        "title": f"Anhang {a['nr']}: {a['name']}"})
+        quelle = {"id": f"anhang-{a['nr']}", "resource": link, "title": f"Anhang {a['nr']}: {a['name']}"}
+        if a.get("ersatz"):  # nachbearbeitet: zeigt auf die korrigierte Datei, "original" bleibt
+            quelle["resource"] = rel_link(ordner, cfg.nacharbeit / d["id"] / a["ersatz"])
+            quelle["title"] += " (nachbearbeitet)"
+        sources.append(quelle)
 
     fm = {
         "type": typ,
@@ -189,7 +192,11 @@ def dokument(cfg, d: dict, lesung: dict, alter_pfad: Path | None) -> Path:
             else:
                 body += [f"*(nur aufgeführt: {a['typ']})*", ""]
         for a in anh:
-            body.append(f"[^anhang-{a['nr']}]: Anhang {a['nr']} der Original-Mail.")
+            if a.get("ersatz"):
+                body.append(f"[^anhang-{a['nr']}]: Anhang {a['nr']}, nachbearbeitete Fassung "
+                            f"([PDF]({rel_link(ordner, cfg.nacharbeit / d['id'] / a['ersatz'])})).")
+            else:
+                body.append(f"[^anhang-{a['nr']}]: Anhang {a['nr']} der Original-Mail.")
     else:
         body += ["# Inhalt", ""] + _seiten_md(lesung["seiten"], "original")
         body.append("[^original]: Original-PDF.")

@@ -115,5 +115,22 @@ def lesen(daten: bytes, cfg, ebene=0, ocr_erzwingen=False) -> dict:
     return erg
 
 
+def ersetzen(erg: dict, ersatz: dict, cfg):
+    """Gescheiterte Anhänge durch hochgeladene Fassungen (nacharbeit/<id>/anhang-N.pdf) ersetzen.
+    Die Nummer bleibt, damit die Zuordnung Mail-ID#Nummer erhalten bleibt."""
+    for anh in erg["anhaenge"]:
+        p = ersatz.get(anh["nr"])
+        if not p:
+            continue
+        roh = p.read_bytes()
+        r = pdf.lesen(roh, cfg)
+        anh.update(seiten=r["seiten"], fehler=r["fehler"], status="nachbearbeitet",
+                   ersatz=p.name, ersatz_sha256=_sha(roh))
+        anh.pop("mail", None)
+    erg["fehler"] = [f for f in erg["fehler"] if f != "attachment_failed"]
+    if any(a["status"] == "fehler" for a in erg["anhaenge"]):
+        erg["fehler"].append("attachment_failed")
+
+
 def _sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()

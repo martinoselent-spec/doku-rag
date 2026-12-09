@@ -4,9 +4,9 @@
 eigene_namen = []           # z. B. ["Vorname Nachname"]
 
 [nas]
-server   = "ls220d692"
+server   = "ls220d692"        # löst der Name nicht auf: "ls220d692.fritz.box"
 freigabe = "share"          # SMB-Freigabe auf der LinkStation
-ordner   = "Inbox"          # Quellordner innerhalb der Freigabe
+ordner   = ["Inbox", "inbox_1"]   # Quellordner innerhalb der Freigabe (einer oder mehrere)
 # Datei mit "username = ..." / "password = ..." (chmod 600, nie ins Repo)
 auth     = "~/.config/doku/smb-auth"
 max_mb   = 100              # größere Dateien -> too_large

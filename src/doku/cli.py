@@ -1,4 +1,4 @@
-"""Befehle: doku lauf | doku web"""
+"""Befehle: doku lauf | doku okf | doku web"""
 
 import argparse
 import sys
@@ -14,6 +14,7 @@ def main():
     l.add_argument("--muster", help="nur Dateien, deren Pfad auf dieses Muster passt, z. B. '*.eml'")
     l.add_argument("--limit", type=int, help="höchstens so viele Dateien spiegeln (Probelauf)")
     l.add_argument("--ohne-nas", action="store_true", help="nicht spiegeln, nur Vorhandenes verarbeiten")
+    sub.add_parser("okf", help="Ablage mit dem OKF-Prüfer prüfen")
     w = sub.add_parser("web", help="Weboberfläche starten")
     w.add_argument("--port", type=int)
     a = ap.parse_args()
@@ -26,6 +27,11 @@ def main():
         except nas.NasFehler as e:
             print(f"NAS nicht erreichbar, Lauf abgebrochen: {e}", file=sys.stderr)
             sys.exit(2)
+    elif a.befehl == "okf":
+        from .okf import pruefen
+        probleme = pruefen(cfg.ablage)
+        print("\n".join(probleme) or "OKF-Prüfer: keine Probleme")
+        sys.exit(1 if probleme else 0)
     elif a.befehl == "web":
         import uvicorn
         from .web import app

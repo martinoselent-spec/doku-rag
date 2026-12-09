@@ -1,16 +1,18 @@
 """Kleine Weboberfläche (Stil LightRAG): Dokumente, Prüfen, Themen."""
 
 import json
+import shutil
 import threading
 import tomllib
 from pathlib import Path
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from . import config, db
-from .lauf import lauf, verarbeiten
+from .lauf import indizes_neu, lauf, verarbeiten
+from .schreiben import log as log_schreiben
 
 cfg = config.laden()
 app = FastAPI(title="doku-rag")
@@ -79,8 +81,12 @@ def detail(request: Request, doc_id: str):
     md = ""
     if d["md_pfad"] and (cfg.ablage / d["md_pfad"]).exists():
         md = (cfg.ablage / d["md_pfad"]).read_text(encoding="utf-8")
+    anhaenge = []
+    cache = cfg.arbeit / "lesung" / f"{doc_id}.json"
+    if d["typ"] == "mail" and cache.exists():
+        anhaenge = json.loads(cache.read_text(encoding="utf-8")).get("anhaenge", [])
     return vorlagen.TemplateResponse(request, "detail.html", {
-        "reiter": "pruefen", "d": d, "md": md, "korr": db.korrekturen(con, doc_id),
+        "reiter": "pruefen", "d": d, "md": md, "korr": db.korrekturen(con, doc_id), "anhaenge": anhaenge,
         "themen": list(cfg.themen) + ["Unsortiert"],
         "ist_pdf": (cfg.originale / d["nas_pfad"]).suffix.lower() == ".pdf"})
 
@@ -95,15 +101,15 @@ def original(doc_id: str):
     return FileResponse(pfad, media_type=typ, content_disposition_type="inline")
 
 
-def _neu(con, doc_id):
-    """Dokument sofort neu verarbeiten, damit die Änderung gleich sichtbar ist."""
+def _neu(con, *doc_ids):
+    """Dokumente sofort neu verarbeiten, damit die Änderung gleich sichtbar ist."""
     cfg.themen_neu_laden()
-    d = db.dok(con, doc_id)
-    verarbeiten(cfg, con, d)
-    docs = [db.dok(con, r["id"]) for r in con.execute(
-        "SELECT id FROM dokumente WHERE md_pfad IS NOT NULL AND status IN ('fertig','pruefen')")]
-    from .schreiben import indizes
-    indizes(cfg, docs)
+    ereignisse = []
+    for doc_id in doc_ids:
+        verarbeiten(cfg, con, db.dok(con, doc_id), ereignisse)
+    indizes_neu(cfg, con)
+    if ereignisse:
+        log_schreiben(cfg, ereignisse)
 
 
 @app.post("/dok/{doc_id}/felder")
@@ -143,6 +149,37 @@ def ablegen(doc_id: str):
     return RedirectResponse(f"/dok/{doc_id}", 303)
 
 
+@app.post("/dok/{doc_id}/anhang/{nr}")
+async def anhang_ersetzen(doc_id: str, nr: int, datei: UploadFile = File(...)):
+    """Bessere Fassung eines Mail-Anhangs nach Ablage/nacharbeit/<id>/anhang-<nr>.pdf.
+    Die Nummer bleibt, so bleibt der Anhang sicher bei seiner Mail."""
+    con = _con()
+    d = db.dok(con, doc_id)
+    if not d or d["typ"] != "mail":
+        raise HTTPException(404)
+    daten = await datei.read()
+    if not daten.startswith(b"%PDF"):
+        raise HTTPException(400, "Nur PDF-Dateien")
+    ziel = cfg.nacharbeit / doc_id / f"anhang-{nr}.pdf"
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ziel.with_name(ziel.name + ".part")
+    tmp.write_bytes(daten)
+    tmp.replace(ziel)
+    db.korrektur_setzen(con, doc_id, f"anhang-{nr}", ziel.name)
+    _neu(con, doc_id)
+    return RedirectResponse(f"/dok/{doc_id}", 303)
+
+
+@app.post("/pruefen/thema")
+def thema_fuer_mehrere(ids: list[str] = Form([]), thema: str = Form(...)):
+    con = _con()
+    for doc_id in ids:
+        db.korrektur_setzen(con, doc_id, "thema", thema)
+    if ids:
+        _neu(con, *ids)
+    return RedirectResponse("/pruefen", 303)
+
+
 @app.post("/dok/{doc_id}/loeschen")
 def loeschen(doc_id: str):
     """.md und Spiegelkopie weg, Hash gesperrt. Das Original auf dem NAS bleibt unberührt."""
@@ -154,13 +191,11 @@ def loeschen(doc_id: str):
         (cfg.ablage / d["md_pfad"]).unlink(missing_ok=True)
     for p in [d["nas_pfad"]] + d["dubletten"]:
         (cfg.originale / p).unlink(missing_ok=True)
+    shutil.rmtree(cfg.nacharbeit / doc_id, ignore_errors=True)
     con.execute("UPDATE dokumente SET status='geloescht', md_pfad=NULL, aktualisiert=? WHERE id=?",
                 (db.jetzt(), doc_id))
     con.commit()
-    docs = [db.dok(con, r["id"]) for r in con.execute(
-        "SELECT id FROM dokumente WHERE md_pfad IS NOT NULL AND status IN ('fertig','pruefen')")]
-    from .schreiben import indizes
-    indizes(cfg, docs)
+    indizes_neu(cfg, con)
     return RedirectResponse("/pruefen", 303)
 
 

@@ -6,7 +6,7 @@ from datetime import datetime
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS dateien (
-    nas_pfad    TEXT PRIMARY KEY,   -- relativ zum Quellordner
+    nas_pfad    TEXT PRIMARY KEY,   -- Quellordner/relativer Pfad
     groesse     INTEGER,
     mtime       TEXT,
     sha256      TEXT,

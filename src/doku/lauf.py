@@ -15,8 +15,9 @@ import shutil
 import traceback
 from datetime import date
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
-from . import LESE_VERSION, SCHREIB_VERSION, db, felder, mail, nas, pdf, schreiben
+from . import LESE_VERSION, SCHREIB_VERSION, db, felder, mail, nas, okf, pdf, schreiben
 
 OHNE_MD = {"unsupported", "empty", "corrupt", "encrypted", "no_text", "too_large"}
 MAX_VERSUCHE = 3
@@ -47,10 +48,26 @@ def typ_erkennen(pfad: Path) -> str:
 # ---------- 1 spiegeln ----------
 
 def spiegeln(cfg, con, ordner=None, muster=None, limit=None, log=print) -> dict:
-    ordner = ordner or cfg["nas"]["ordner"]
+    """Alle Quellordner spiegeln. Ist das NAS weg, bricht der Lauf ab (NasFehler).
+    Ein leerer Ordner wird übersprungen, ohne etwas als verschwunden zu markieren."""
+    summe = {"gefunden": 0, "neu": 0, "verschwunden": 0}
+    leer = []
+    for o in ([ordner] if ordner else nas.quellordner(cfg)):
+        s = _spiegeln_ordner(cfg, con, o, muster, limit, log)
+        if s is None:
+            leer.append(o)
+            continue
+        for k in summe:
+            summe[k] += s[k]
+    if leer:
+        log(f"  leer (nichts als verschwunden markiert): {', '.join(leer)}")
+    return summe
+
+
+def _spiegeln_ordner(cfg, con, ordner, muster, limit, log):
     liste = nas.auflisten(cfg, ordner)  # NasFehler -> Lauf bricht ab
     if not liste:
-        raise nas.NasFehler(f"Quellordner {ordner} ist leer - Abbruch, nichts wird als verschwunden markiert")
+        return None
     voll = not muster and not limit
     if muster:
         liste = [x for x in liste if fnmatch.fnmatch(x[0].lower(), muster.lower())]
@@ -113,12 +130,28 @@ def erkennen(cfg, con):
 
 # ---------- 3 lesen (mit Cache) ----------
 
+def ersatz_anhaenge(cfg, doc_id) -> dict:
+    """In „Prüfen“ hochgeladene bessere Fassungen von Mail-Anhängen: {nr: Pfad}."""
+    ordner = cfg.nacharbeit / doc_id
+    if not ordner.is_dir():
+        return {}
+    erg = {}
+    for p in ordner.glob("anhang-*.pdf"):
+        nr = p.stem.removeprefix("anhang-")
+        if nr.isdigit():
+            erg[int(nr)] = p
+    return erg
+
+
 def lesen(cfg, d: dict, korr: dict) -> dict:
     cache = cfg.arbeit / "lesung" / f"{d['id']}.json"
     ocr = json.loads(korr["ocr"]) if korr.get("ocr") else None
+    ersatz = ersatz_anhaenge(cfg, d["id"])
+    ersatz_key = {str(nr): sha256(p) for nr, p in sorted(ersatz.items())}
     if cache.exists():
         c = json.loads(cache.read_text(encoding="utf-8"))
-        if c.get("lese_version") == LESE_VERSION and c.get("ocr") == ocr:
+        if c.get("lese_version") == LESE_VERSION and c.get("ocr") == ocr \
+                and c.get("ersatz", {}) == ersatz_key:
             return c
     pfad = cfg.originale / d["nas_pfad"]
     typ = typ_erkennen(pfad)
@@ -129,10 +162,13 @@ def lesen(cfg, d: dict, korr: dict) -> dict:
                                           dpi=(ocr or {}).get("dpi"), sprachen=(ocr or {}).get("sprachen"))}
     elif typ == "mail":
         erg = {"typ": "mail", **mail.lesen(pfad.read_bytes(), cfg, ocr_erzwingen=bool(ocr))}
+        if ersatz:
+            mail.ersetzen(erg, ersatz, cfg)
     else:
         erg = {"typ": "unbekannt", "fehler": ["unsupported"]}
     erg["lese_version"] = LESE_VERSION
     erg["ocr"] = ocr
+    erg["ersatz"] = ersatz_key
     schreiben.atomar(cache, json.dumps(erg, ensure_ascii=False))
     erg["neu_gelesen"] = True  # nur im Speicher, nicht im Cache
     return erg
@@ -140,14 +176,16 @@ def lesen(cfg, d: dict, korr: dict) -> dict:
 
 # ---------- 4-6 felder, sortieren, schreiben ----------
 
-def verarbeiten(cfg, con, d: dict) -> str:
+def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
+    """Felder, Sortieren, Schreiben für ein Dokument. Themenwechsel landen in `ereignisse` (für log.md)."""
+    alt_thema = d["felder"].get("thema") if d.get("md_pfad") else None
     korr = db.korrekturen(con, d["id"])
     lesung = lesen(cfg, d, korr)
     if lesung.pop("neu_gelesen", False) and d.get("verified_at"):
         d["verified_at"] = None  # Inhalt neu erzeugt -> wieder ungeprüft (OKF)
     fehler = list(lesung.get("fehler", []))
     alter_pfad = cfg.ablage / d["md_pfad"] if d.get("md_pfad") else None
-    nas_url = nas.smb_url(cfg, *reversed(d["nas_pfad"].split("/", 1)))
+    nas_url = nas.smb_url(cfg, d["nas_pfad"])
 
     if set(fehler) & OHNE_MD:
         if alter_pfad and alter_pfad.exists():
@@ -189,7 +227,11 @@ def verarbeiten(cfg, con, d: dict) -> str:
     d.update(felder=f, pruefen=pruefen, fehler=",".join(fehler), typ=lesung["typ"], nas_url=nas_url)
     pfad = schreiben.dokument(cfg, d, lesung, alter_pfad)
     status = "fertig" if d.get("verified_at") or (not pruefen and not fehler) else "pruefen"
-    _speichern(con, d, lesung["typ"], status, fehler, pruefen, f, str(pfad.relative_to(cfg.ablage)))
+    md_pfad = str(pfad.relative_to(cfg.ablage))
+    _speichern(con, d, lesung["typ"], status, fehler, pruefen, f, md_pfad)
+    if ereignisse is not None and alt_thema and alt_thema != f["thema"]:
+        titel = (f.get("betreff") or PurePosixPath(d["nas_pfad"]).stem).replace("]", ")")
+        ereignisse.append(f"**Thema geändert**: [{titel}]({quote(md_pfad)}) von {alt_thema} nach {f['thema']}.")
     return status
 
 
@@ -199,6 +241,12 @@ def _speichern(con, d, typ, status, fehler, pruefen, f, md_pfad):
                 (typ, status, ",".join(fehler), json.dumps(pruefen), json.dumps(f, ensure_ascii=False),
                  md_pfad, SCHREIB_VERSION, d.get("verified_at"), db.jetzt(), d["id"]))
     con.commit()
+
+
+def indizes_neu(cfg, con):
+    docs = [db.dok(con, r["id"]) for r in con.execute(
+        "SELECT id FROM dokumente WHERE md_pfad IS NOT NULL AND status IN ('fertig','pruefen')")]
+    schreiben.indizes(cfg, docs)
 
 
 def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -> dict:
@@ -221,10 +269,11 @@ def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -
     offen = con.execute("""SELECT id FROM dokumente WHERE status NOT IN ('geloescht')
                            AND version < ? AND versuche < ?""",
                         (SCHREIB_VERSION, MAX_VERSUCHE)).fetchall()
+    ereignisse = []
     for r in offen:
         d = db.dok(con, r["id"])
         try:
-            status = verarbeiten(cfg, con, d)
+            status = verarbeiten(cfg, con, d, ereignisse)
             zahlen[status] += 1
             zahlen["verarbeitet"] += 1
             log(f"  {status:9} {d['nas_pfad']}")
@@ -237,13 +286,16 @@ def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -
             (cfg.arbeit / "fehler.log").open("a").write(
                 f"{db.jetzt()} {d['nas_pfad']}\n{traceback.format_exc()}\n")
 
-    docs = [db.dok(con, r["id"]) for r in con.execute(
-        "SELECT id FROM dokumente WHERE md_pfad IS NOT NULL AND status IN ('fertig','pruefen')")]
-    schreiben.indizes(cfg, docs)
+    indizes_neu(cfg, con)
     if zahlen["verarbeitet"] or zahlen["fehler"]:
         schreiben.log(cfg, [f"**Lauf**: {zahlen['verarbeitet']} verarbeitet ({zahlen['fertig']} fertig, "
                             f"{zahlen['pruefen']} prüfen, {zahlen['ignoriert']} ignoriert), "
-                            f"{zahlen['fehler']} Fehler."])
+                            f"{zahlen['fehler']} Fehler."] + ereignisse)
+    probleme = okf.pruefen(cfg.ablage)
+    zahlen["okf_probleme"] = len(probleme)
+    if probleme:
+        schreiben.atomar(cfg.arbeit / "okf-pruefung.txt", "\n".join(probleme) + "\n")
+        log(f"OKF-Prüfer: {len(probleme)} Probleme, Liste in {cfg.arbeit / 'okf-pruefung.txt'}")
     con.execute("INSERT INTO laeufe VALUES (?,?,?)", (start, db.jetzt(), json.dumps(zahlen)))
     con.commit()
     log(f"Fertig: {zahlen}")

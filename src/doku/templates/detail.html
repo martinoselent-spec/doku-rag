@@ -21,6 +21,12 @@
 {% if d.status=='ignoriert' %}<form method="post" action="/dok/{{ d.id }}/ablegen"><button>Doch ablegen</button></form>{% endif %}
 <form method="post" action="/dok/{{ d.id }}/loeschen" onsubmit="return confirm('Datei aus der Ablage löschen und Hash sperren? Das Original auf dem NAS bleibt.')"><button class="gefahr">Löschen</button></form>
 </div>
+{% if anhaenge %}<table style="margin-top:12px"><tr><th>Nr</th><th>Anhang</th><th>Status</th><th>Bessere Fassung (PDF)</th></tr>
+{% for a in anhaenge %}<tr><td>{{ a.nr }}</td><td>{{ a.name }}</td>
+<td><span class="tag {{ 'grund' if a.status=='fehler' else 'fertig' if a.status in ('ok','nachbearbeitet') else 'ignoriert' }}">{{ a.status }}</span></td>
+<td><form method="post" action="/dok/{{ d.id }}/anhang/{{ a.nr }}" enctype="multipart/form-data" class="zeile" style="margin:0">
+<input type="file" name="datei" accept="application/pdf" required><button>Hochladen</button></form></td></tr>{% endfor %}</table>
+<p class="muted">Erst „OCR anstoßen“ versuchen. Eine hochgeladene Fassung bleibt fest bei Anhang Nr. dieser Mail.</p>{% endif %}
 {% if d.md_pfad %}<p class="muted">{{ d.md_pfad }}</p>{% endif %}
 <pre style="white-space:pre-wrap;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px;max-height:55vh;overflow:auto">{{ md or '(keine .md erzeugt)' }}</pre>
 </div></div>

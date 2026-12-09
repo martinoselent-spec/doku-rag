@@ -24,6 +24,10 @@ class Config:
         return self.ablage / "originale"
 
     @property
+    def nacharbeit(self) -> Path:
+        return self.ablage / "nacharbeit"
+
+    @property
     def arbeit(self) -> Path:
         return self.home / "arbeit"
 

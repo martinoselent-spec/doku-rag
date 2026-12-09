@@ -37,13 +37,18 @@ def _smb(cfg, befehl: str, timeout=300) -> str:
     return p.stdout
 
 
+def quellordner(cfg) -> list[str]:
+    """`ordner` in config.toml darf ein Name oder eine Liste sein."""
+    o = cfg["nas"]["ordner"]
+    return [o] if isinstance(o, str) else list(o)
+
+
 def _q(s: str) -> str:
     return '"' + s.replace('"', '') + '"'
 
 
-def auflisten(cfg, ordner=None):
+def auflisten(cfg, ordner):
     """Liste (relativer Pfad, Größe, mtime) aller Dateien im Quellordner, rekursiv."""
-    ordner = ordner or cfg["nas"]["ordner"]
     out = _smb(cfg, f"cd {_q(ordner)}; recurse ON; ls")
     basis = "\\" + ordner.strip("/\\").replace("/", "\\")
     akt = ""
@@ -70,9 +75,8 @@ def auflisten(cfg, ordner=None):
     return dateien
 
 
-def holen(cfg, rel: str, ziel: Path, ordner=None):
+def holen(cfg, rel: str, ziel: Path, ordner):
     """Eine Datei vom NAS nach `ziel` kopieren (atomar über .part)."""
-    ordner = ordner or cfg["nas"]["ordner"]
     ziel.parent.mkdir(parents=True, exist_ok=True)
     tmp = ziel.with_name(ziel.name + ".part")
     quelle = (ordner.strip("/") + "/" + rel).replace("/", "\\")
@@ -80,6 +84,7 @@ def holen(cfg, rel: str, ziel: Path, ordner=None):
     os.replace(tmp, ziel)
 
 
-def smb_url(cfg, rel: str, ordner=None) -> str:
+def smb_url(cfg, nas_pfad: str) -> str:
+    """nas_pfad = "<Quellordner>/<relativer Pfad>" wie in der Tabelle `dateien`."""
     nas = cfg["nas"]
-    return f"smb://{nas['server']}/{nas['freigabe']}/{ordner or nas['ordner']}/{rel}"
+    return f"smb://{nas['server']}/{nas['freigabe']}/{nas_pfad}"
