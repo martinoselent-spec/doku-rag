@@ -17,7 +17,7 @@ from datetime import date
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from . import LESE_VERSION, SCHREIB_VERSION, db, felder, mail, nas, okf, pdf, schreiben
+from . import LESE_VERSION, SCHREIB_VERSION, db, felder, mail, modul2, nas, okf, pdf, schreiben
 
 OHNE_MD = {"unsupported", "empty", "corrupt", "encrypted", "no_text", "too_large"}
 MAX_VERSUCHE = 3
@@ -285,6 +285,14 @@ def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -
             log(f"  FEHLER    {d['nas_pfad']}: {e}")
             (cfg.arbeit / "fehler.log").open("a").write(
                 f"{db.jetzt()} {d['nas_pfad']}\n{traceback.format_exc()}\n")
+
+    try:  # Modul 2: Werte und Aliase; ein Fehler hier hält Modul 1 nicht auf
+        m2 = modul2.lauf(cfg, log=log)
+        zahlen.update({f"m2_{k}": v for k, v in m2.items()})
+    except Exception:
+        zahlen["m2_fehler"] = 1
+        log("  FEHLER    Modul 2, Einzelheiten in arbeit/fehler.log")
+        (cfg.arbeit / "fehler.log").open("a").write(f"{db.jetzt()} Modul 2\n{traceback.format_exc()}\n")
 
     indizes_neu(cfg, con)
     if zahlen["verarbeitet"] or zahlen["fehler"]:

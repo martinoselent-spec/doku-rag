@@ -1,9 +1,9 @@
-"""Befehle: doku lauf | doku okf | doku web"""
+"""Befehle: doku lauf | doku werte | doku okf | doku web"""
 
 import argparse
 import sys
 
-from . import config, nas
+from . import config, db, nas
 
 
 def main():
@@ -14,6 +14,7 @@ def main():
     l.add_argument("--muster", help="nur Dateien, deren Pfad auf dieses Muster passt, z. B. '*.eml'")
     l.add_argument("--limit", type=int, help="höchstens so viele Dateien spiegeln (Probelauf)")
     l.add_argument("--ohne-nas", action="store_true", help="nicht spiegeln, nur Vorhandenes verarbeiten")
+    sub.add_parser("werte", help="nur Modul 2: Normalisierung und Aliase")
     sub.add_parser("okf", help="Ablage mit dem OKF-Prüfer prüfen")
     w = sub.add_parser("web", help="Weboberfläche starten")
     w.add_argument("--port", type=int)
@@ -27,6 +28,11 @@ def main():
         except nas.NasFehler as e:
             print(f"NAS nicht erreichbar, Lauf abgebrochen: {e}", file=sys.stderr)
             sys.exit(2)
+    elif a.befehl == "werte":
+        from .lauf import indizes_neu
+        from .modul2 import lauf as modul2_lauf
+        modul2_lauf(cfg)
+        indizes_neu(cfg, db.verbinden(cfg.db_pfad))
     elif a.befehl == "okf":
         from .okf import pruefen
         probleme = pruefen(cfg.ablage)
