@@ -1,0 +1,154 @@
+"""Modul 3a: Chunks, Embeddings, Suche, Beziehungen (künstliche Daten, LLM und Embeddings ersetzt)."""
+
+import yaml
+
+from doku import chunks as ch
+from doku import modul3, okf
+from doku.beziehungen import beleg_finden, eingabetext, norm
+from doku.lauf import lauf
+from doku.suche import Suche
+
+from test_modul1 import _status, umgebung  # noqa: F401 (Fixture)
+
+
+def test_chunks_grenzen():
+    p = ch.Packer(ziel=50, max_=80, min_=10, zeichen_je_token=4)
+    stuecke = [("original", None, "Hallo,\n\nhier mein Text.\n\nAm 1. Mai 2026 schrieb Max:\n> alt\n> älter\n"),
+               ("anhang-1", 1, "Seite eins " * 30), ("anhang-1", 2, "Seite zwei.")]
+    cs = ch.chunks(stuecke, p)
+    assert [c["quelle"] for c in cs][:2] == ["original", "original"]  # eigener Text und Zitat getrennt
+    assert cs[1]["art"] == "zitat"
+    assert all(len(c["text"]) <= 80 * 4 + 5 for c in cs)
+    assert {c["quelle"] for c in cs} == {"original", "anhang-1"}
+    assert not any(c["quelle"] == "original" and c["seite_von"] for c in cs)
+    assert "ﬁ" not in ch.chunks([("original", 1, "Auﬁnanzierung")], p)[0]["text"]
+
+
+def test_beleg_woertlich():
+    st = [("original", 1, "Sehr geehrter Herr Muster,\nanbei erhalten Sie den Be-\nscheid für 2025."),
+          ("anhang-1", 2, "Die Prämie beträgt „120,00 €“ jährlich.")]
+    assert beleg_finden("anbei erhalten Sie den Bescheid", st) == ("original", 1)
+    assert beleg_finden('Die Prämie beträgt "120,00 €"', st) == ("anhang-1", 2)
+    assert beleg_finden("Sehr geehrter … für 2025", st) == ("original", 1)
+    assert beleg_finden("anbei erhalten Sie die Rechnung", st) is None
+    assert beleg_finden("Muster", st) is None  # ein Wort ist kein Beleg
+    assert norm("A  b­c") == "a bc"
+    text, gekuerzt = eingabetext(st, "Datum: 2026-01-01", 30)
+    assert gekuerzt and len(text) == 30
+
+
+def test_modul3_im_lauf(umgebung, server):
+    cfg, con = umgebung
+    z = lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    assert z["m3_chunks_neu"] >= 3 and z["m3_embeddings_neu"] > 0
+    assert z["m3_bez_belegt"] == 2 and z["m3_bez_pruefen"] == 2  # Brief und Scan: je eine belegt, eine nicht
+    con = modul3.verbinden(cfg.db_pfad)
+    brief = _status(con)["brief.pdf"]
+    bs = modul3.dok_beziehungen(con, brief["id"])
+    belegt = [b for b in bs if b["status"] == "belegt"][0]
+    assert belegt["seite"] == 1 and belegt["quelle"] == "original"
+    assert belegt["subjekt_akteur"]  # Finanzamt kommt aus den Aliasen von Modul 2
+    assert [b["grund"] for b in bs if b["status"] == "pruefen"] == ["Beleg nicht wörtlich im Text"]
+    assert brief["id"] in modul3.pruefen_je_dok(con)
+
+    # .md: nur Belegtes, mit Link auf die Akteur-Seite; OKF bleibt sauber, Werte von Modul 2 bleiben
+    text = (cfg.ablage / brief["md_pfad"]).read_text(encoding="utf-8")
+    fm = yaml.safe_load(text.split("---\n")[1])
+    assert len(fm["x-doku-beziehungen"]) == 1 and fm["x-doku-werte"]
+    assert "# Beziehungen" in text and text.index("# Beziehungen") < text.index("# Werte") < text.index("# Notizen")
+    assert "Ende April" not in text
+    assert okf.pruefen(cfg.ablage) == []
+
+    # Zweiter Lauf: nichts neu, kein LLM-Aufruf
+    aufrufe = server.chat_aufrufe
+    z2 = lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    assert z2["m3_bez_dok_neu"] == 0 and z2["m3_chunks_neu"] == 0 and z2["m3_embeddings_neu"] == 0
+    assert server.chat_aufrufe == aufrufe and z2["m3_md_geaendert"] == 0
+
+    # Entscheidung in „Prüfen“ bleibt über einen Neulauf erhalten
+    offen = [b for b in bs if b["status"] == "pruefen"][0]
+    modul3.entscheiden(con, brief["id"], offen["schluessel"], "bestaetigt")
+    con.execute("UPDATE bez_stand SET eingabe='alt' WHERE dok=?", (brief["id"],))
+    con.commit()
+    modul3.lauf(cfg, log=lambda *_: None)
+    assert {b["status"] for b in modul3.dok_beziehungen(con, brief["id"])} == {"belegt", "bestaetigt"}
+    assert "Ende April" in (cfg.ablage / brief["md_pfad"]).read_text(encoding="utf-8")
+    assert brief["id"] not in modul3.pruefen_je_dok(con)
+
+
+def test_suche_hybrid(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    con = modul3.verbinden(cfg.db_pfad)
+    treffer = Suche(cfg, con).suchen("Einkommensteuerbescheid Aktenzeichen")
+    assert treffer and "Aktenzeichen" in treffer[0]["text"]
+    assert Suche(cfg, con).suchen("Beitragsrechnung Versicherungsschein")[0]["quelle"] in ("original", "anhang-1")
+
+
+def test_fehler_und_wiederaufnahme(umgebung, server):
+    cfg, con = umgebung
+    server.weg = True  # Server weg: Lauf bricht nach drei Ausfällen ab, Modul 1 und 2 laufen trotzdem
+    z = lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    assert "m3_abbruch" in z and z["fertig"] >= 1
+    server.weg = False
+    server.antwort = "kein json"
+    z = modul3.lauf(cfg, log=lambda *_: None)
+    assert z["bez_dok_fehler"] >= 1
+    con = modul3.verbinden(cfg.db_pfad)
+    assert any("LLM-Antwort unbrauchbar" in g for gs in modul3.pruefen_je_dok(con).values() for g in gs)
+    server.antwort = None
+    z = modul3.lauf(cfg, log=lambda *_: None)  # macht dort weiter, wo es gescheitert ist
+    assert z["bez_dok_neu"] >= 1 and z["chunks_neu"] == 0
+    assert modul3.pruefen_je_dok(con) and not con.execute("SELECT 1 FROM bez_stand WHERE status='fehler'").fetchone()
+
+
+def test_sperre(umgebung):
+    cfg, _ = umgebung
+    import pytest
+    with modul3.sperre(cfg):
+        with pytest.raises(BlockingIOError):
+            modul3.lauf(cfg, log=lambda *_: None)
+
+
+def test_web_suche_und_beziehungen(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    import importlib
+
+    from fastapi.testclient import TestClient
+
+    from doku import web
+    importlib.reload(web)
+    c = TestClient(web.app)
+    assert "Aktenzeichen" in c.get("/suche", params={"q": "Aktenzeichen Bescheid"}).text
+    r = c.get("/pruefen", params={"modul": "3"})
+    assert "Beleg nicht wörtlich" in r.text
+    con = modul3.verbinden(cfg.db_pfad)
+    b = con.execute("SELECT dok, schluessel FROM beziehungen WHERE status='pruefen'").fetchone()
+    r = c.post(f"/dok/{b['dok']}/beziehung", data={"schluessel": b["schluessel"], "entscheidung": "verworfen"},
+               follow_redirects=False)
+    assert r.status_code == 303
+    assert "verworfen" in c.get(f"/dok/{b['dok']}").text
+
+
+def test_abgeschnittene_antwort_wird_nicht_wiederholt(umgebung, server, monkeypatch):
+    cfg, _ = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    con = modul3.verbinden(cfg.db_pfad)
+    con.execute("UPDATE bez_stand SET eingabe='alt'")
+    con.commit()
+    alt_post = server.post
+
+    def abgeschnitten(url, body, timeout, api_key=""):
+        r = alt_post(url, body, timeout, api_key)
+        if url.endswith("/chat/completions"):
+            r["choices"][0].update(message={"content": '{"beziehungen": [{"subj'}, finish_reason="length")
+        return r
+    from doku import llm
+    monkeypatch.setattr(llm, "_post", abgeschnitten)
+    vorher = server.chat_aufrufe
+    z = modul3.lauf(cfg, log=lambda *_: None)
+    n = z["bez_dok_fehler"]
+    assert n >= 1 and server.chat_aufrufe - vorher == n  # je Dokument nur ein Aufruf
+    z = modul3.lauf(cfg, log=lambda *_: None)
+    assert z["bez_dok_aufgegeben"] == n and server.chat_aufrufe - vorher == n

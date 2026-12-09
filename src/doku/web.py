@@ -10,7 +10,8 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import config, db, modul2
+from . import config, db, modul2, modul3
+from .beziehungen import RELATION_TEXT
 from .lauf import indizes_neu, lauf, verarbeiten
 from .schreiben import log as log_schreiben
 
@@ -29,10 +30,10 @@ GRUENDE = {
 
 
 def _con():
-    return modul2.verbinden(cfg.db_pfad)
+    return modul3.verbinden(cfg.db_pfad)
 
 
-def _gruende(d, werte=()):
+def _gruende(d, werte=(), m3=()):
     codes = d["pruefen"] + [c for c in (d["fehler"] or "").split(",") if c]
     if d["status"] != "pruefen":
         codes = []
@@ -44,14 +45,18 @@ def _gruende(d, werte=()):
             unklar[w["grund"]] = unklar.get(w["grund"], 0) + 1
     if unklar:
         d["module"].append("2")
-    return g + [f"{k} ({n})" if n > 1 else k for k, n in unklar.items()]
+    if m3:
+        d["module"].append("3")
+    return g + [f"{k} ({n})" if n > 1 else k for k, n in unklar.items()] + list(m3)
 
 
 def _liste(status=None, q=None):
     con = _con()
     sql, args = "SELECT id FROM dokumente WHERE status != 'neu'", []
-    if status == "pruefen":  # Prüfen: offene Fälle aus Modul 1 und unklare Werte aus Modul 2
-        sql += " AND (status='pruefen' OR id IN (SELECT id FROM dok_werte WHERE pruefen > 0))"
+    if status == "pruefen":  # Prüfen: offene Fälle aus Modul 1, unklare Werte (2), unbelegte Beziehungen (3)
+        sql += " AND (status='pruefen' OR id IN (SELECT id FROM dok_werte WHERE pruefen > 0)" \
+               " OR id IN (SELECT dok FROM beziehungen WHERE status='pruefen')" \
+               " OR id IN (SELECT dok FROM bez_stand WHERE status='fehler'))"
         sql += " AND status IN ('pruefen','fertig')"
     elif status:
         sql += " AND status=?"
@@ -61,8 +66,9 @@ def _liste(status=None, q=None):
         ql = q.lower()
         docs = [d for d in docs if ql in json.dumps(d["felder"], ensure_ascii=False).lower()
                 or ql in d["nas_pfad"].lower()]
+    m3 = modul3.pruefen_je_dok(con)
     for d in docs:
-        d["gruende"] = _gruende(d, modul2.dok_werte(con, d["id"]))
+        d["gruende"] = _gruende(d, modul2.dok_werte(con, d["id"]), m3.get(d["id"], ()))
     docs.sort(key=lambda d: d["felder"].get("datum") or "", reverse=True)
     return docs
 
@@ -95,7 +101,7 @@ def detail(request: Request, doc_id: str):
     if not d:
         raise HTTPException(404)
     werte = modul2.dok_werte(con, doc_id)
-    d["gruende"] = _gruende(d, werte)
+    d["gruende"] = _gruende(d, werte, modul3.pruefen_je_dok(con).get(doc_id, ()))
     for w in werte:
         w["schluessel"] = modul2.werte.schluessel(w)
     md = ""
@@ -111,6 +117,7 @@ def detail(request: Request, doc_id: str):
             "SELECT k.rolle, a.id, a.name FROM dok_akteure k JOIN akteure a ON a.id=k.akteur WHERE k.dok=?",
             (doc_id,))],
         "themen": list(cfg.themen) + ["Unsortiert"],
+        "beziehungen": modul3.dok_beziehungen(con, doc_id), "relation_text": RELATION_TEXT,
         "ist_pdf": (cfg.originale / d["nas_pfad"]).suffix.lower() == ".pdf"})
 
 
@@ -318,3 +325,35 @@ def akteure_zusammenfuehren(von: str = Form(...), nach: str = Form(...)):
     modul2.lauf(cfg, log=lambda *_: None)
     indizes_neu(cfg, con)
     return RedirectResponse("/aliase", 303)
+
+
+# ---------- Modul 3a: Suche und Beziehungen ----------
+
+@app.post("/dok/{doc_id}/beziehung")
+def beziehung_entscheiden(doc_id: str, schluessel: str = Form(...), entscheidung: str = Form(...)):
+    """bestaetigt | verworfen | zuruecknehmen"""
+    if entscheidung not in ("bestaetigt", "verworfen", "zuruecknehmen"):
+        raise HTTPException(400)
+    con = _con()
+    modul3.entscheiden(con, doc_id, schluessel, None if entscheidung == "zuruecknehmen" else entscheidung)
+    d = db.dok(con, doc_id)
+    if d and d["md_pfad"]:
+        modul3.md_alle(cfg, con, [d], modul3.akteure_laden(con))
+    return RedirectResponse(f"/dok/{doc_id}#beziehungen", 303)
+
+
+@app.get("/suche")
+def suche_seite(request: Request, q: str = ""):
+    from .suche import LeereAnfrage, Suche
+    treffer, fehler = [], ""
+    if q.strip():
+        try:
+            treffer = Suche(cfg, _con()).suchen(q)
+        except LeereAnfrage as e:
+            fehler = str(e)
+        except Exception as e:  # Embedding-Server weg o. Ä.
+            fehler = f"Suche nicht möglich: {type(e).__name__}"
+        for t in treffer:
+            t["felder"] = json.loads(t["felder"] or "{}")
+    return vorlagen.TemplateResponse(request, "suche.html", {"reiter": "suche", "q": q, "treffer": treffer,
+                                                              "fehler": fehler})

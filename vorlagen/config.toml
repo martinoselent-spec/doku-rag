@@ -24,3 +24,14 @@ absender = []
 [web]
 host = "127.0.0.1"
 port = 8080
+
+[modul3]
+# Modul 3a: Chunks, Embeddings, Beziehungen. LLM und Embeddings über einen OpenAI-kompatiblen Endpunkt;
+# ein anderes Modell ist nur eine Änderung hier. Ein anderes Embedding-Modell heißt: alles neu einbetten.
+llm_url        = "http://127.0.0.1:11434/v1"
+llm_modell     = "doku-qwen3-4b"   # qwen3:4b-instruct-2507 mit 16k Kontext (siehe README)
+llm_max_tokens = 2000
+llm_max_zeichen = 12000            # längere Dokumente: nur der Anfang geht an das LLM
+embed_url      = "http://127.0.0.1:11434/v1"
+embed_modell   = "bge-m3"
+embed_dim      = 1024

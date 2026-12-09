@@ -1,6 +1,7 @@
-"""Befehle: doku lauf | doku werte | doku okf | doku web"""
+"""Befehle: doku lauf | doku werte | doku index | doku suche | doku okf | doku web"""
 
 import argparse
+import json
 import sys
 
 from . import config, db, nas
@@ -15,6 +16,12 @@ def main():
     l.add_argument("--limit", type=int, help="höchstens so viele Dateien spiegeln (Probelauf)")
     l.add_argument("--ohne-nas", action="store_true", help="nicht spiegeln, nur Vorhandenes verarbeiten")
     sub.add_parser("werte", help="nur Modul 2: Normalisierung und Aliase")
+    i = sub.add_parser("index", help="nur Modul 3a: Chunks, Embeddings, Beziehungen mit Beleg")
+    i.add_argument("--limit", type=int, help="nur die ersten N Dokumente (feste Stichprobe)")
+    i.add_argument("--nur", choices=["chunks", "beziehungen"], help="nur diese Phase")
+    s = sub.add_parser("suche", help="Hybridsuche (Vektor + Volltext) über die Chunks")
+    s.add_argument("frage")
+    s.add_argument("--top", type=int)
     sub.add_parser("okf", help="Ablage mit dem OKF-Prüfer prüfen")
     w = sub.add_parser("web", help="Weboberfläche starten")
     w.add_argument("--port", type=int)
@@ -33,6 +40,23 @@ def main():
         from .modul2 import lauf as modul2_lauf
         modul2_lauf(cfg)
         indizes_neu(cfg, db.verbinden(cfg.db_pfad))
+    elif a.befehl == "index":
+        from .modul3 import lauf as modul3_lauf
+        try:
+            z = modul3_lauf(cfg, a.limit, (a.nur,) if a.nur else ("chunks", "beziehungen"))
+        except BlockingIOError:
+            print("Modul 3 läuft schon (arbeit/modul3.lock)", file=sys.stderr)
+            sys.exit(3)
+        sys.exit(1 if "abbruch" in z else 0)
+    elif a.befehl == "suche":
+        from .modul3 import verbinden
+        from .suche import Suche
+        con = verbinden(cfg.db_pfad)
+        for t in Suche(cfg, con).suchen(a.frage, a.top):
+            f = json.loads(t["felder"] or "{}")
+            seite = f" S. {t['seite_von']}" if t["seite_von"] else ""
+            print(f"{t['wert']:.4f}  {f.get('datum') or '–'}  {f.get('absender') or '–'}  {t['md_pfad']}{seite}")
+            print("    " + t["text"][:200].replace("\n", " "))
     elif a.befehl == "okf":
         from .okf import pruefen
         probleme = pruefen(cfg.ablage)
