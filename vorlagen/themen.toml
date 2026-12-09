@@ -1,34 +1,53 @@
-# Themen und Stichwörter. Erste eindeutige Regel gewinnt, Treffer im Absender zählen dreifach.
-# Kein klarer Sieger -> "Unsortiert".
+# Themen und Stichwörter. Punkte: Absender-Treffer 5, je Vorkommen eines Stichworts im Text 1
+# (höchstens 3), Stichwort im Betreff 2 extra. Kurze Wörter (bis 3 Zeichen, z. B. "ING", "Gas")
+# zählen nur als ganzes Wort, längere auch als Wortteil ("Bank" trifft "Volksbank").
+# Kein klarer Sieger -> "Unsortiert". Wörter, die in fast jedem Briefkopf oder Fußtext
+# stehen (IBAN, Steuernummer, Amtsgericht, Bankverbindung), hier bewusst nicht eintragen.
 
 [Versicherungen]
-stichwoerter = ["Versicherungsschein", "Police", "Beitragsrechnung", "Schadennummer", "Versicherungsnummer", "Versicherungsnachweis"]
-absender     = ["Allianz", "HUK", "DEVK", "VBL", "Versicherung"]
+stichwoerter = ["Versicherungsschein", "Police", "Beitragsrechnung", "Schadennummer", "Versicherungsnummer", "Versicherungsnachweis",
+                "Haftpflicht", "Hausrat", "Rechtsschutz", "Lebensversicherung", "Unfallversicherung", "Berufsunfähigkeit",
+                "Versicherungsbeitrag", "Schadenmeldung", "Versicherungsbedingungen", "Nachtrag zum Versicherungsschein"]
+absender     = ["Allianz", "HUK", "DEVK", "VBL", "Versicherung", "Ergo", "AXA", "Generali", "Signal Iduna", "Debeka", "R+V", "Gothaer", "Württembergische", "LVM", "Provinzial"]
 
 ["Behörden"]
-stichwoerter = ["Bescheid", "Aktenzeichen", "Rechtsbehelfsbelehrung", "Steuernummer"]
-absender     = ["Finanzamt", "Stadt ", "Landratsamt", "Bundesagentur", "Rentenversicherung"]
+stichwoerter = ["Bescheid", "Aktenzeichen", "Rechtsbehelfsbelehrung", "Einkommensteuer", "Steuerbescheid", "Steuererklärung", "Kindergeld",
+                "Familienkasse", "Rundfunkbeitrag", "Bürgeramt", "Meldebescheinigung", "Personalausweis", "Grundsteuer", "Widerspruch",
+                "Elster", "Steuer-ID", "Identifikationsnummer", "Rentenbescheid", "Renteninformation"]
+absender     = ["Finanzamt", "Stadt ", "Landratsamt", "Bundesagentur", "Rentenversicherung", "Gemeinde", "Bundeszentralamt",
+                "Beitragsservice", "Familienkasse", "Amtsgericht", "Landesamt", "Bundesamt", "Kreisverwaltung"]
 
 [Finanzen]
-stichwoerter = ["Kontoauszug", "IBAN", "Depot", "Kreditvertrag", "Kreditkarte", "Mastercard", "offenen Betrag", "Darlehen"]
-absender     = ["Bank", "Sparkasse", "ING", "DiBa", "PayPal", "Hegner"]
+stichwoerter = ["Kontoauszug", "Depot", "Kreditvertrag", "Kreditkarte", "Mastercard", "offenen Betrag", "Darlehen", "Kontoabschluss",
+                "Rechnungsabschluss", "Wertpapier", "Dividende", "Zinsen", "Tilgung", "Überweisung", "Lastschrift", "Girokonto",
+                "Sparbuch", "Tagesgeld", "Festgeld", "Jahressteuerbescheinigung", "Kapitalerträge", "Freistellungsauftrag", "Ratenkredit"]
+absender     = ["Bank", "Sparkasse", "ING", "DiBa", "PayPal", "Hegner", "Volksbank", "Raiffeisenbank", "Commerzbank", "Postbank",
+                "comdirect", "Consorsbank", "DKB", "Santander", "Barclays", "Klarna", "Trade Republic", "Union Investment", "Deka"]
 
 [Wohnung]
-stichwoerter = ["Nebenkosten", "Mietvertrag", "Vermieter", "Hausverwaltung", "Heizkosten", "Strom", "Gas"]
-absender     = ["Stadtwerke", "Hausverwaltung"]
+stichwoerter = ["Nebenkosten", "Mietvertrag", "Vermieter", "Hausverwaltung", "Heizkosten", "Strom", "Gas", "Miete", "Mieterhöhung",
+                "Betriebskosten", "Wohnung", "Hausgeld", "Eigentümerversammlung", "Wasserzähler", "Zählerstand", "Abschlag",
+                "Abfallgebühren", "Schornsteinfeger", "Handwerker", "Internetanschluss", "Glasfaser"]
+absender     = ["Stadtwerke", "Hausverwaltung", "Vattenfall", "EnBW", "E.ON", "Eon", "Telekom", "Vodafone", "1&1", "O2", "Telefónica", "Netcologne", "Wohnungsbau", "Immobilien"]
 
 [Auto]
-stichwoerter = ["Kfz", "Fahrzeug", "Kennzeichen", "TÜV", "Werkstatt"]
-absender     = ["ADAC", "Autohaus"]
+stichwoerter = ["Kfz", "Fahrzeug", "Kennzeichen", "TÜV", "Werkstatt", "Hauptuntersuchung", "Zulassung", "Führerschein", "Kfz-Steuer",
+                "Inspektion", "Reifen", "Fahrzeugschein", "Bußgeld", "Verwarnungsgeld", "Leasing", "Tankstelle", "Parkschein"]
+absender     = ["ADAC", "Autohaus", "DEKRA", "Zulassungsstelle", "Kraftfahrt-Bundesamt", "Volkswagen", "BMW", "Mercedes", "Toyota", "Skoda", "Opel"]
 
 [Gesundheit]
-stichwoerter = ["Arzt", "Praxis", "Krankenkasse", "Rezept", "Befund", "Diagnose"]
-absender     = ["AOK", "TK", "Barmer", "DAK", "Klinik"]
+stichwoerter = ["Arzt", "Praxis", "Krankenkasse", "Rezept", "Befund", "Diagnose", "Zahnarzt", "Apotheke", "Behandlung", "Physiotherapie",
+                "Krankenhaus", "Arbeitsunfähigkeit", "Heil- und Kostenplan", "Arztrechnung", "Gesundheitskarte", "Vorsorge", "Impfung", "Labor"]
+absender     = ["AOK", "TK", "Barmer", "DAK", "Klinik", "Techniker Krankenkasse", "IKK", "BKK", "KKH", "Apotheke", "Praxis", "Zahnarzt", "Krankenhaus", "Radiologie"]
 
 [Arbeit]
-stichwoerter = ["Gehalt", "Lohn", "Entgeltabrechnung", "Arbeitgeber", "Arbeitsvertrag", "Verdienstabrechnung"]
+stichwoerter = ["Gehalt", "Lohn", "Entgeltabrechnung", "Arbeitgeber", "Arbeitsvertrag", "Verdienstabrechnung", "Lohnsteuerbescheinigung",
+                "Gehaltsabrechnung", "Lohnabrechnung", "Arbeitszeugnis", "Bewerbung", "Urlaubsantrag", "Dienstreise", "Reisekosten",
+                "Betriebsrente", "Personalabteilung", "Sozialversicherungsnachweis", "Arbeitsunfähigkeitsbescheinigung"]
 absender     = []
 
 ["Verträge"]
-stichwoerter = ["Vertrag", "Kündigung", "Vertragsnummer", "Bestellung", "Rechnung"]
-absender     = []
+stichwoerter = ["Vertrag", "Kündigung", "Vertragsnummer", "Bestellung", "Rechnung", "Kundennummer", "Auftragsbestätigung", "Abonnement",
+                "Mitgliedschaft", "Mitgliedsbeitrag", "Vertragsverlängerung", "Laufzeit", "Allgemeine Geschäftsbedingungen", "Widerrufsbelehrung",
+                "Mobilfunk", "Tarif", "Lieferschein", "Garantie"]
+absender     = ["Amazon", "eBay", "Otto", "Zalando", "Netflix", "Spotify", "Fitnessstudio", "Verein"]

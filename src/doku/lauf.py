@@ -214,7 +214,7 @@ def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
             if k in pruefen:
                 pruefen.remove(k)
     f["thema"] = korr.get("thema") or felder.thema(cfg.themen, f.get("absender"),
-                                                   (f.get("betreff") or "") + "\n" + voll)
+                                                   (f.get("betreff") or "") + "\n" + voll, f.get("betreff"))
     if f.get("datum"):
         f["jahr"] = f["datum"][:4]
     else:
