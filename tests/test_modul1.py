@@ -153,3 +153,27 @@ def test_web_pruefen_und_anhang_ersetzen(umgebung):
     assert db.dok(con, mail_id)["status"] == "geloescht"
     assert not (cfg.nacharbeit / mail_id).exists()
     assert okf.pruefen(cfg.ablage) == []
+
+
+def test_thema_regeln():
+    from doku.felder import thema
+    themen = {"Finanzen": {"stichwoerter": ["Kontoauszug"], "absender": ["ING", "Bank"]},
+              "Verträge": {"stichwoerter": ["Rechnung"], "absender": []}}
+    assert thema(themen, "Marketing GmbH", "Text") == "Unsortiert"  # "ING" nur als ganzes Wort
+    assert thema(themen, "ING", "Text") == "Finanzen"
+    assert thema(themen, "Volksbank Musterstadt", "Text") == "Finanzen"  # längere Wörter auch als Wortteil
+    # Stichwort im Betreff zählt mehr als im Text
+    assert thema(themen, "", "Kontoauszug\nRechnung", betreff="Ihre Rechnung") == "Verträge"
+    assert thema(themen, "", "Kontoauszug\nRechnung") == "Unsortiert"
+
+
+def test_betreff_regeln():
+    from doku.felder import brief_felder
+    assert brief_felder("Firma\nBetreﬀ: Ihre Anfrage\nText", "x.pdf")[0]["betreff"] == "Ihre Anfrage"
+    assert brief_felder("Firma\nBETRIFFT: Kündigung\nText", "x.pdf")[0]["betreff"] == "Kündigung"
+    f, pruefen = brief_felder("Firma\nBetrag: 12,00 EUR\nText ohne Anrede", "x.pdf")
+    assert "betreff" in pruefen
+    # Referenzzeile direkt vor der Anrede wird übersprungen
+    text = "Firma\nNachzahlung für 2025\nKundennummer: 4711\nSehr geehrter Herr Muster,\nText"
+    assert brief_felder(text, "x.pdf")[0]["betreff"] == "Nachzahlung für 2025"
+    assert brief_felder("Firma\n14.03.2026\nIhre Rechnung Nr. 815\nText", "x.pdf")[0]["betreff"] == "Ihre Rechnung Nr. 815"

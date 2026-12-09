@@ -1,6 +1,7 @@
 """Felder (Absender, Empfänger, Datum, Betreff) und Thema per Regeln bestimmen. Kein LLM."""
 
 import re
+import unicodedata
 from datetime import date, timedelta
 
 MONATE = {"januar": 1, "jan": 1, "februar": 2, "feb": 2, "märz": 3, "maerz": 3, "mär": 3,
@@ -45,6 +46,24 @@ def daten_im_text(text: str):
     return [d for d in gef if d]
 
 
+ANREDE = re.compile(r"^(Sehr geehrte|Guten Tag|Hallo|Liebe[rs]?\s)", re.I)
+DOKUMENTART = re.compile(
+    r"^(?:Ihre?\s+|Unsere?\s+)?(?:Rechnung|Bescheid|Kontoauszug|Mitteilung|Bescheinigung|Abrechnung|Vertrag|"
+    r"Mahnung|Zahlungserinnerung|Erinnerung|Information|Bestätigung|Antrag|Kündigung|Auftragsbestätigung|"
+    r"Gutschrift|\w*abrechnung|\w*bescheinigung|Beitragsrechnung|Nachtrag|Versicherungsschein|Benachrichtigung|"
+    r"Angebot|Änderung)\b", re.I)
+REFERENZ = re.compile(r"^[\w .-]{0,30}(?:nummer|nr\.?|zeichen|datum|telefon|fax|e-mail|seite)\s*:", re.I)
+
+
+def _betreff_tauglich(z: str) -> bool:
+    """Kein Datum, keine Referenz-/Kontaktzeile, genug Buchstaben."""
+    if not 4 <= len(z) <= 140 or REFERENZ.match(z) or D_NUM.fullmatch(z.split()[-1]):
+        return 0
+    if re.match(r"^(Seite|Page)\s+\d", z, re.I) or "@" in z or PLZ.search(z):
+        return 0
+    return len(re.findall(r"[A-Za-zÄÖÜäöüß]", z)) >= 0.5 * len(z)
+
+
 def _zeilen(text, n):
     return [z.strip() for z in text.splitlines() if z.strip()][:n]
 
@@ -52,6 +71,7 @@ def _zeilen(text, n):
 def brief_felder(text: str, dateiname: str, eigene: list[str] = ()) -> tuple[dict, list]:
     """Felder aus der ersten Seite eines Briefs. Gibt (felder, zu_pruefen) zurück."""
     f, pruefen = {}, []
+    text = unicodedata.normalize("NFKC", text)  # Ligaturen aus PDFs: "Betreﬀ" -> "Betreff"
     kopf = _zeilen(text, 40)
 
     # Datum: spätestes plausibles Datum im Briefkopf, sonst auf der Seite, sonst Dateiname
@@ -67,19 +87,27 @@ def brief_felder(text: str, dateiname: str, eigene: list[str] = ()) -> tuple[dic
             f["datum"] = dd.isoformat()
         pruefen.append("datum")
 
-    # Betreff: Zeile mit "Betreff"/"Betr.", sonst Zeile vor "Sehr geehrte"
+    # Betreff: Zeile mit "Betreff"/"Betr.", sonst Zeile(n) vor der Anrede, sonst eine Zeile,
+    # die mit einer Dokumentart beginnt ("Ihre Rechnung …", "Bescheid über …")
     for i, z in enumerate(kopf):
-        m = re.match(r"^(?:Betreff|Betr\.?)\s*:?\s*(.*)$", z, re.I)
-        if m:
-            f["betreff"] = m[1] or (kopf[i + 1] if i + 1 < len(kopf) else "")
+        m = re.match(r"^(?:Betreff\b|Betrifft\b|Betr(?:\.|\s*:))\s*:?\s*(.*)$", z, re.I) \
+            or re.match(r"^.*\sBetreff\s*:\s*(.*)$", z, re.I)
+        if m and (m[1] or i + 1 < len(kopf)):
+            f["betreff"] = m[1] or kopf[i + 1]
             break
+    alle = _zeilen(text, 120)
     if not f.get("betreff"):
-        alle = _zeilen(text, 80)
         for i, z in enumerate(alle):
-            if re.match(r"^(Sehr geehrte|Guten Tag|Hallo|Liebe[rs]?\s)", z, re.I) and i > 0:
-                kand = alle[i - 1]
-                if 4 <= len(kand) <= 140 and not D_NUM.fullmatch(kand.split()[-1] if kand.split() else ""):
-                    f["betreff"] = kand
+            if ANREDE.match(z):
+                for kand in reversed(alle[max(0, i - 3):i]):
+                    if _betreff_tauglich(kand):
+                        f["betreff"] = kand
+                        break
+                break
+    if not f.get("betreff"):
+        for z in kopf:
+            if DOKUMENTART.match(z) and _betreff_tauglich(z):
+                f["betreff"] = z
                 break
     if not f.get("betreff"):
         pruefen.append("betreff")
@@ -133,13 +161,27 @@ def mail_felder(kopf: dict) -> tuple[dict, list]:
     return {k: v for k, v in f.items() if v}, pruefen
 
 
-def thema(themen: dict, absender: str, text: str) -> str:
-    absender, text = (absender or "").lower(), (text or "").lower()
+def _trifft(wort: str, text: str) -> int:
+    """Kurze Wörter (bis 3 Zeichen, z. B. "ING", "TK", "Gas") nur als ganzes Wort,
+    längere auch als Teil eines Wortes ("Volksbank", "Zahnarzt"). Liefert die Anzahl Treffer (höchstens 3)."""
+    w = wort.strip().lower()
+    if not w:
+        return 0
+    if len(w) <= 3:
+        return min(3, len(re.findall(r"(?<![a-zäöüß0-9])" + re.escape(w) + r"(?![a-zäöüß0-9])", text)))
+    return min(3, text.count(w))
+
+
+def thema(themen: dict, absender: str, text: str, betreff: str = "") -> str:
+    """Punkte je Thema: Absender-Treffer 5, je Vorkommen eines Stichworts im Text 1 (höchstens 3),
+    Stichwort im Betreff 2 extra, Absendername im Text 1.
+    Kein klarer Sieger -> Unsortiert."""
+    absender, text, betreff = (absender or "").lower(), (text or "").lower(), (betreff or "").lower()
     punkte = {}
     for name, regel in themen.items():
-        p = sum(3 for a in regel.get("absender", []) if a.lower() in absender)
-        p += sum(1 for s in regel.get("stichwoerter", []) if s.lower() in text)
-        p += sum(1 for a in regel.get("absender", []) if a.strip() and re.search(r"\b" + re.escape(a.strip().lower()) + r"\b", text))
+        p = sum(5 for a in regel.get("absender", []) if _trifft(a, absender))
+        p += sum(_trifft(s, text) + 2 * bool(_trifft(s, betreff)) for s in regel.get("stichwoerter", []))
+        p += sum(1 for a in regel.get("absender", []) if len(a.strip()) > 3 and _trifft(a, text))
         if p:
             punkte[name] = p
     if not punkte:

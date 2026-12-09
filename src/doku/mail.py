@@ -101,7 +101,7 @@ def lesen(daten: bytes, cfg, ebene=0, ocr_erzwingen=False) -> dict:
                 anh["fehler"] = p["fehler"]
                 if set(p["fehler"]) & {"empty", "corrupt", "encrypted", "no_text"}:
                     anh["status"] = "fehler"
-                elif "ocr_low" in p["fehler"]:
+                elif "ocr_low" in p["fehler"] and "ocr_low" not in erg["fehler"]:
                     erg["fehler"].append("ocr_low")
             else:
                 roh = teil.get_payload(decode=True) or b""
