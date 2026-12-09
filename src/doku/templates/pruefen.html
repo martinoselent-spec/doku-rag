@@ -3,7 +3,8 @@
 <div class="zeile"><span class="muted">{{ docs|length }} offene Fälle. Klick auf einen Fall öffnet Original und Felder.</span>
 <span>Modul: <a href="/pruefen" {% if not modul %}style="font-weight:600"{% endif %}>alle</a> ·
 <a href="/pruefen?modul=1" {% if modul=='1' %}style="font-weight:600"{% endif %}>1</a> ·
-<a href="/pruefen?modul=2" {% if modul=='2' %}style="font-weight:600"{% endif %}>2</a></span>
+<a href="/pruefen?modul=2" {% if modul=='2' %}style="font-weight:600"{% endif %}>2</a> ·
+<a href="/pruefen?modul=3" {% if modul=='3' %}style="font-weight:600"{% endif %}>3</a></span>
 {% if vorschlaege %}<a href="/aliase" class="tag pruefen">{{ vorschlaege }} Alias-Vorschläge</a>{% endif %}
 <span style="flex:1"></span>
 <span class="muted">Markierte</span><select name="thema">{% for t in themen %}<option>{{ t }}</option>{% endfor %}</select>

@@ -2,7 +2,7 @@
 
 Lokale Pipeline für Schreiben und E-Mails des täglichen Lebens.
 
-Modul 1: PDFs und `.eml` vom NAS in sortierte Markdown-Dateien im Open Knowledge Format (OKF) umwandeln, mit OCR, Index je Ordner und kleiner Weboberfläche zur Nachbearbeitung. Modul 2: Werte normalisieren (Datum, Frist, Betrag mit Währung, IBAN, Kennungen, Telefon) und Schreibweisen von Personen und Organisationen zusammenführen. Plan: [PLAN.md](PLAN.md).
+Modul 1: PDFs und `.eml` vom NAS in sortierte Markdown-Dateien im Open Knowledge Format (OKF) umwandeln, mit OCR, Index je Ordner und kleiner Weboberfläche zur Nachbearbeitung. Modul 2: Werte normalisieren (Datum, Frist, Betrag mit Währung, IBAN, Kennungen, Telefon) und Schreibweisen von Personen und Organisationen zusammenführen. Modul 3a: Chunks, Embeddings, Hybridsuche und Beziehungen mit wörtlichem Beleg. Plan: [PLAN.md](PLAN.md).
 
 ## Stand
 
@@ -13,6 +13,31 @@ Modul 2 ist gebaut (nur Regeln, kein LLM) und läuft am Ende jedes `doku lauf` m
 - **Werte** je Dokument in `x-doku-werte` (Art, Rohwert, Normalwert, Quelle, Seite, feste ID `<Dokument-ID 12 Zeichen>#<Nr>`) und als Tabelle im Abschnitt `# Werte` der `.md`. Daten → `JJJJ-MM-TT`, Beträge → `1234.50` + `EUR`, IBAN ohne Leerzeichen mit Prüfsumme, Kennungen (Kunden-, Vertrags-, Versicherungs-, Rechnungs-, Steuernummer, Aktenzeichen …) ohne Leerzeichen, Telefon → `+49…`. Fristen: festes Datum („bis zum …“) oder berechnet, wenn sie ab dem Datum des Schreibens laufen; hängt eine Frist an Zugang oder Bekanntgabe, kommt sie nach „Prüfen“. Ebenso nicht eindeutige Daten („03/04/2026“), Beträge („1,500 EUR“) und IBAN mit falscher Prüfsumme.
 - **Aliase**: je Person/Organisation eine OKF-Seite `Ablage/akteure/{organisationen,personen}/<name>.md` (`type: Organisation`/`Person`, `x-doku-aliase`, Liste der Dokumente); Dokumente verlinken darauf (`x-doku-akteure`). Sicher zusammengeführt wird bei gleichem Schlüssel (z. B. „FA Musterstadt“ = „Finanzamt Musterstadt“), gleicher Mail-Domain oder fast gleicher Schreibweise einer Organisation; Ähnliches (Teil-Schreibweise, Mail-Domain im Namen, gleiche IBAN, gleicher Nachname) wird Vorschlag im Reiter „Aliase“ (zusammenführen / getrennt lassen / abtrennen).
 - In „Prüfen“ zeigt die Spalte „Modul“, woher ein Fall kommt (Filter `?modul=2`); unklare Werte korrigierst du auf der Seite des Dokuments. Deine Entscheidungen stehen in `doku.sqlite` (`werte_korrekturen`, `alias_entscheidungen`) und gelten bei jedem Neulauf.
+
+Modul 3a ist gebaut (exakte Suche, Plan Abschnitt 11) und läuft am Ende jedes `doku lauf` mit oder einzeln mit `doku index`:
+
+- **Chunks** an natürlichen Grenzen (Seite, Absatz, Tabelle, Mailzitat, Anhang), ca. 400–600 Tokens, Logik aus dem alten `chunks.py`. Ein Chunk geht nie über die Grenze eines Anhangs oder zwischen eigenem Mailtext und Zitat.
+- **Embeddings** mit `bge-m3` (1024 Dimensionen) über Ollama, Cache je Eingabe-Hash (Modell + Text) in `doku.sqlite` (Tabelle `embeddings`); nichts wird doppelt berechnet. Ein Wechsel des Embedding-Modells heißt alles neu einbetten (passiert von selbst, weil der Hash das Modell enthält).
+- **Suche**: Hybrid aus Vektor (Kosinus, numpy im Speicher) und Volltext (SQLite FTS5, BM25), zusammengeführt per Reciprocal Rank Fusion wie im alten `suche.py`. Befehl `doku suche "…"` oder Reiter „Suche“. Statt Qdrant reicht bei einigen tausend Chunks SQLite: eine Datei, keine weitere Software.
+- **Beziehungen**: Ein LLM liest jedes Dokument (die ersten 12 000 Zeichen) und liefert Beziehungen als JSON (`sendet_an`, `fordert_zahlung`, `setzt_frist`, `kuendigt` …) mit wörtlichem Beleg. Das Programm sucht jeden Beleg im Originaltext und bestimmt daraus Quelle und Seite. Nur wörtlich gefundene Beziehungen gelten als belegt und kommen in die `.md` (`x-doku-beziehungen`, Abschnitt `# Beziehungen` mit Links auf die Akteur-Seiten aus Modul 2). Unbelegte und unbrauchbare LLM-Antworten gehen nach „Prüfen“ (Modul 3); dort „stimmt“ oder „verwerfen“, die Entscheidung gilt auch nach einem Neulauf.
+- **LLM austauschbar**: OpenAI-kompatibler Endpunkt, Adresse und Modellname in `config.toml` `[modul3]` (`llm_url`, `llm_modell`, `embed_url`, `embed_modell`). Standard ist `qwen3:4b-instruct-2507` (Modelltest 06.12.2026), über Ollama als `doku-qwen3-4b` mit 16k Kontext, weil Ollamas OpenAI-Schnittstelle sonst nur 4096 Tokens nimmt:
+
+```bash
+printf 'FROM qwen3:4b-instruct-2507-q4_K_M\nPARAMETER num_ctx 16384\nPARAMETER temperature 0\n' > Modelfile
+ollama create doku-qwen3-4b -f Modelfile
+```
+
+Idempotent und wiederaufnehmbar: Jedes Dokument wird einzeln gespeichert; neu bearbeitet wird nur, wenn sich Text, Kopf, Modell, Prompt oder Parameter ändern. Nach einem Abbruch (Laptop schläft, Strom weg) macht `doku index` dort weiter, wo es aufgehört hat. Ist der Server dreimal in Folge nicht erreichbar, bricht der Lauf ab. Es läuft immer nur ein Modul-3-Lauf (Sperre `arbeit/modul3.lock`); läuft schon einer, überspringt `doku lauf` Modul 3. Die Ausgabe enthält nur Anzahlen; die Zusammenfassung jedes Laufs steht in `arbeit/modul3.log`.
+
+Langer Lauf unabhängig von der Sitzung und mit wachgehaltenem Laptop (auch bei zugeklapptem Deckel):
+
+```bash
+systemd-run --user --unit=doku-index --collect -E PYTHONUNBUFFERED=1 -p WorkingDirectory=$PWD \
+  systemd-inhibit --what=sleep:idle:handle-lid-switch --who=doku-rag --why="Modul 3a" --mode=block \
+  ~/.local/bin/uv run doku index
+journalctl --user -u doku-index -f        # Fortschritt (nur Anzahlen)
+systemctl --user stop doku-index          # anhalten; der nächste Aufruf macht weiter
+```
 
 ## Einrichten
 
@@ -38,6 +63,10 @@ uv run doku lauf                                   # alle Stufen, Quellordner au
 uv run doku lauf --ordner inbox_1 --limit 10       # Probelauf an 10 Dateien eines anderen Ordners
 uv run doku lauf --muster '*.eml'                  # nur Mails
 uv run doku werte                                  # nur Modul 2 (Werte und Aliase)
+uv run doku index                                  # nur Modul 3a (Chunks, Embeddings, Beziehungen)
+uv run doku index --limit 20                       # Stichprobe: die ersten 20 Dokumente
+uv run doku index --nur chunks                     # nur Chunks und Embeddings, ohne LLM
+uv run doku suche "Kfz-Versicherung Beitrag 2024"  # Hybridsuche
 uv run doku okf                                    # Ablage mit dem OKF-Prüfer prüfen
 uv run doku web                                    # Weboberfläche auf http://127.0.0.1:8080
 uv run pytest                                      # Tests mit künstlichen Dateien
@@ -63,6 +92,11 @@ Stündlich per systemd (Benutzer-Timer): `vorlagen/doku-lauf.{service,timer}` na
 | `src/doku/werte.py` | Modul 2: Werte aus dem Text normalisieren |
 | `src/doku/aliase.py` | Modul 2: Schreibweisen zu Personen/Organisationen zusammenführen |
 | `src/doku/modul2.py` | Modul 2: Ablauf, Tabellen, `.md` ergänzen, Akteur-Seiten |
+| `src/doku/chunks.py` | Modul 3a: Chunks an natürlichen Grenzen |
+| `src/doku/llm.py` | Modul 3a: OpenAI-kompatibler Endpunkt für LLM und Embeddings |
+| `src/doku/suche.py` | Modul 3a: Hybridsuche (Vektor + FTS5, RRF) |
+| `src/doku/beziehungen.py` | Modul 3a: Prompt, Beleg wörtlich prüfen, Akteure aus Modul 2 zuordnen |
+| `src/doku/modul3.py` | Modul 3a: Ablauf, Tabellen, Wiederaufnahme, `.md` ergänzen |
 | `src/doku/web.py` | Weboberfläche (FastAPI + Jinja) |
 
 Idempotenz: Gespiegelt wird nur Neues (Größe/Änderungszeit), gelesen nur ohne passenden Cache (`arbeit/lesung/`), geschrieben nur bei neuer `SCHREIB_VERSION` oder einer Korrektur. Ein kaputtes Dokument hält den Lauf nicht auf; nach 3 Fehlversuchen bleibt es in „Prüfen“. Ist das NAS weg oder der Quellordner leer, bricht der Lauf ab, ohne etwas als verschwunden zu markieren.

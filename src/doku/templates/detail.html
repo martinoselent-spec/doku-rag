@@ -46,6 +46,16 @@ placeholder="{{ 'JJJJ-MM-TT' if w.art in ('datum','frist') else '1234.50' if w.a
 <table>{% for w in werte %}<tr><td>{{ w.nr }}</td><td>{{ w.art }}{% if w.typ %} ({{ w.typ }}){% endif %}</td>
 <td>{{ w.wert if w.wert is not none else '?' }}{% if w.waehrung %} {{ w.waehrung }}{% endif %}{% if w.pruefen %} ⚠{% endif %}</td>
 <td class="muted">{{ w.roh }}</td><td class="muted">{{ w.quelle }}{% if w.seite %}, S. {{ w.seite }}{% endif %}</td></tr>{% endfor %}</table></details>
+<h3 id="beziehungen" style="margin:16px 0 6px">Beziehungen (Modul 3)</h3>
+{% if beziehungen %}<table><tr><th>Wer/was</th><th>Beziehung</th><th>Wen/was</th><th>Beleg</th><th>Fundstelle</th><th></th></tr>
+{% for b in beziehungen %}<tr{% if b.status=='verworfen' %} class="muted"{% endif %}><td>{{ b.subjekt }}</td><td>{{ relation_text[b.relation] }}</td><td>{{ b.objekt }}</td>
+<td>„{{ b.beleg }}“{% if b.grund and b.status=='pruefen' %}<br><span class="tag grund">{{ b.grund }}</span>{% endif %}</td>
+<td>{% if b.quelle %}{{ b.quelle }}{% if b.seite %}, S. {{ b.seite }}{% endif %}{% else %}–{% endif %}</td>
+<td><form method="post" action="/dok/{{ d.id }}/beziehung" class="zeile" style="margin:0">
+<input type="hidden" name="schluessel" value="{{ b.schluessel }}">
+{% if b.status in ('bestaetigt','verworfen') %}<span class="tag {{ 'fertig' if b.status=='bestaetigt' else 'ignoriert' }}">{{ b.status }}</span><button name="entscheidung" value="zuruecknehmen">zurücknehmen</button>
+{% else %}{% if b.status=='belegt' %}<span class="tag fertig">belegt</span>{% else %}<button name="entscheidung" value="bestaetigt">stimmt</button>{% endif %}<button name="entscheidung" value="verworfen" class="gefahr">verwerfen</button>{% endif %}
+</form></td></tr>{% endfor %}</table>{% else %}<p class="muted">keine Beziehungen gefunden (oder Modul 3 noch nicht gelaufen)</p>{% endif %}
 {% if d.md_pfad %}<p class="muted">{{ d.md_pfad }}</p>{% endif %}
 <pre style="white-space:pre-wrap;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px;max-height:55vh;overflow:auto">{{ md or '(keine .md erzeugt)' }}</pre>
 </div></div>

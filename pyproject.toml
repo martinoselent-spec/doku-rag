@@ -1,7 +1,7 @@
 [project]
 name = "doku-rag"
 version = "0.1.0"
-description = "PDFs und E-Mails vom NAS in OKF-Markdown umwandeln (Modul 1), Werte und Aliase (Modul 2)"
+description = "PDFs und E-Mails vom NAS in OKF-Markdown umwandeln (Modul 1), Werte und Aliase (Modul 2), Suche und Beziehungen (Modul 3a)"
 requires-python = ">=3.12"
 dependencies = [
     "pymupdf>=1.26",
@@ -12,6 +12,7 @@ dependencies = [
     "jinja2>=3.1",
     "python-multipart>=0.0.9",
     "rapidfuzz>=3.14.7",
+    "numpy>=2.0",
 ]
 
 [dependency-groups]

@@ -17,7 +17,7 @@ from datetime import date
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from . import LESE_VERSION, SCHREIB_VERSION, db, felder, mail, modul2, nas, okf, pdf, schreiben
+from . import LESE_VERSION, SCHREIB_VERSION, db, felder, mail, modul2, modul3, nas, okf, pdf, schreiben
 
 OHNE_MD = {"unsupported", "empty", "corrupt", "encrypted", "no_text", "too_large"}
 MAX_VERSUCHE = 3
@@ -293,6 +293,16 @@ def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -
         zahlen["m2_fehler"] = 1
         log("  FEHLER    Modul 2, Einzelheiten in arbeit/fehler.log")
         (cfg.arbeit / "fehler.log").open("a").write(f"{db.jetzt()} Modul 2\n{traceback.format_exc()}\n")
+
+    try:  # Modul 3a: Chunks, Embeddings, Beziehungen; läuft schon einer, wird er hier übersprungen
+        m3 = modul3.lauf(cfg, log=log)
+        zahlen.update({f"m3_{k}": v for k, v in m3.items() if not k.startswith("chunks_") or k == "chunks_neu"})
+    except BlockingIOError:
+        log("  Modul 3 läuft schon, hier übersprungen")
+    except Exception:
+        zahlen["m3_fehler"] = 1
+        log("  FEHLER    Modul 3, Einzelheiten in arbeit/fehler.log")
+        (cfg.arbeit / "fehler.log").open("a").write(f"{db.jetzt()} Modul 3\n{traceback.format_exc()}\n")
 
     indizes_neu(cfg, con)
     if zahlen["verarbeitet"] or zahlen["fehler"]:
