@@ -1,0 +1,12 @@
+[Unit]
+Description=doku-rag Weboberfläche (http://127.0.0.1:8080)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/KNOW/doku-rag
+ExecStart=%h/.local/bin/uv run doku web
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

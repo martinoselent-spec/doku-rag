@@ -38,6 +38,8 @@ uv run pytest                                      # Tests mit künstlichen Date
 
 Quellordner stehen in `config.toml` unter `[nas] ordner`, ein Name oder eine Liste (z. B. `["Inbox", "inbox_1"]`). Ein leerer Ordner wird übersprungen, ohne etwas als verschwunden zu markieren. Löst der Name des NAS nicht auf, bei `server` den vollen Namen eintragen (z. B. `ls220d692.fritz.box`).
 
+Weboberfläche dauerhaft (startet nach Neustart wieder): `vorlagen/doku-web.service` nach `~/.config/systemd/user/` kopieren, dann `systemctl --user enable --now doku-web.service`. Nur im Tailnet erreichbar machen: `tailscale serve --bg --https=8443 http://127.0.0.1:8080` (abschalten mit `tailscale serve --https=8443 off`).
+
 Stündlich per systemd (Benutzer-Timer): `vorlagen/doku-lauf.{service,timer}` nach `~/.config/systemd/user/` kopieren, dann `systemctl --user enable --now doku-lauf.timer`.
 
 ## Aufbau
