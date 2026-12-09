@@ -10,7 +10,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import config, db
+from . import config, db, modul2
 from .lauf import indizes_neu, lauf, verarbeiten
 from .schreiben import log as log_schreiben
 
@@ -29,18 +29,31 @@ GRUENDE = {
 
 
 def _con():
-    return db.verbinden(cfg.db_pfad)
+    return modul2.verbinden(cfg.db_pfad)
 
 
-def _gruende(d):
+def _gruende(d, werte=()):
     codes = d["pruefen"] + [c for c in (d["fehler"] or "").split(",") if c]
-    return [GRUENDE.get(c, c) for c in dict.fromkeys(codes) if GRUENDE.get(c, c)]
+    if d["status"] != "pruefen":
+        codes = []
+    g = [GRUENDE.get(c, c) for c in dict.fromkeys(codes) if GRUENDE.get(c, c)]
+    d["module"] = ["1"] if g else []
+    unklar = {}
+    for w in werte:
+        if w.get("pruefen"):
+            unklar[w["grund"]] = unklar.get(w["grund"], 0) + 1
+    if unklar:
+        d["module"].append("2")
+    return g + [f"{k} ({n})" if n > 1 else k for k, n in unklar.items()]
 
 
 def _liste(status=None, q=None):
     con = _con()
     sql, args = "SELECT id FROM dokumente WHERE status != 'neu'", []
-    if status:
+    if status == "pruefen":  # Prüfen: offene Fälle aus Modul 1 und unklare Werte aus Modul 2
+        sql += " AND (status='pruefen' OR id IN (SELECT id FROM dok_werte WHERE pruefen > 0))"
+        sql += " AND status IN ('pruefen','fertig')"
+    elif status:
         sql += " AND status=?"
         args.append(status)
     docs = [db.dok(con, r["id"]) for r in con.execute(sql, args)]
@@ -49,7 +62,7 @@ def _liste(status=None, q=None):
         docs = [d for d in docs if ql in json.dumps(d["felder"], ensure_ascii=False).lower()
                 or ql in d["nas_pfad"].lower()]
     for d in docs:
-        d["gruende"] = _gruende(d)
+        d["gruende"] = _gruende(d, modul2.dok_werte(con, d["id"]))
     docs.sort(key=lambda d: d["felder"].get("datum") or "", reverse=True)
     return docs
 
@@ -67,8 +80,12 @@ def dokumente(request: Request, status: str = "", q: str = ""):
 
 @app.get("/pruefen")
 def pruefen(request: Request):
+    modul = request.query_params.get("modul", "")
+    docs = [d for d in _liste("pruefen") if not modul or modul in d["module"]]
+    vorschlaege = _con().execute("SELECT COUNT(*) FROM alias_vorschlaege").fetchone()[0]
     return vorlagen.TemplateResponse(request, "pruefen.html", {
-        "reiter": "pruefen", "docs": _liste("pruefen"), "themen": list(cfg.themen) + ["Unsortiert"]})
+        "reiter": "pruefen", "docs": docs, "themen": list(cfg.themen) + ["Unsortiert"], "modul": modul,
+        "vorschlaege": vorschlaege})
 
 
 @app.get("/dok/{doc_id}")
@@ -77,7 +94,10 @@ def detail(request: Request, doc_id: str):
     d = db.dok(con, doc_id)
     if not d:
         raise HTTPException(404)
-    d["gruende"] = _gruende(d)
+    werte = modul2.dok_werte(con, doc_id)
+    d["gruende"] = _gruende(d, werte)
+    for w in werte:
+        w["schluessel"] = modul2.werte.schluessel(w)
     md = ""
     if d["md_pfad"] and (cfg.ablage / d["md_pfad"]).exists():
         md = (cfg.ablage / d["md_pfad"]).read_text(encoding="utf-8")
@@ -87,6 +107,9 @@ def detail(request: Request, doc_id: str):
         anhaenge = json.loads(cache.read_text(encoding="utf-8")).get("anhaenge", [])
     return vorlagen.TemplateResponse(request, "detail.html", {
         "reiter": "pruefen", "d": d, "md": md, "korr": db.korrekturen(con, doc_id), "anhaenge": anhaenge,
+        "werte": werte, "akteure": [dict(r) for r in con.execute(
+            "SELECT k.rolle, a.id, a.name FROM dok_akteure k JOIN akteure a ON a.id=k.akteur WHERE k.dok=?",
+            (doc_id,))],
         "themen": list(cfg.themen) + ["Unsortiert"],
         "ist_pdf": (cfg.originale / d["nas_pfad"]).suffix.lower() == ".pdf"})
 
@@ -107,6 +130,7 @@ def _neu(con, *doc_ids):
     ereignisse = []
     for doc_id in doc_ids:
         verarbeiten(cfg, con, db.dok(con, doc_id), ereignisse)
+    modul2.lauf(cfg, log=lambda *_: None)
     indizes_neu(cfg, con)
     if ereignisse:
         log_schreiben(cfg, ereignisse)
@@ -195,6 +219,7 @@ def loeschen(doc_id: str):
     con.execute("UPDATE dokumente SET status='geloescht', md_pfad=NULL, aktualisiert=? WHERE id=?",
                 (db.jetzt(), doc_id))
     con.commit()
+    modul2.lauf(cfg, log=lambda *_: None)  # Akteur-Seiten ohne das gelöschte Dokument
     indizes_neu(cfg, con)
     return RedirectResponse("/pruefen", 303)
 
@@ -230,3 +255,66 @@ def lauf_starten():
     if not _lauf_sperre.locked():
         threading.Thread(target=arbeit, daemon=True).start()
     return RedirectResponse("/", 303)
+
+
+# ---------- Modul 2: Werte und Aliase ----------
+
+@app.post("/dok/{doc_id}/wert")
+def wert_korrigieren(doc_id: str, schluessel: str = Form(...), wert: str = Form(""), aktion: str = Form("setzen")):
+    """aktion: setzen (wert übernehmen), verwerfen (kein Wert), zuruecksetzen (Korrektur löschen)."""
+    con = _con()
+    if aktion == "setzen" and not wert.strip():
+        raise HTTPException(400, "Wert fehlt")
+    modul2.wert_korrigieren(con, doc_id, schluessel,
+                            {"setzen": wert.strip(), "verwerfen": "", "zuruecksetzen": None}[aktion])
+    modul2.lauf(cfg, log=lambda *_: None)
+    return RedirectResponse(f"/dok/{doc_id}#werte", 303)
+
+
+@app.get("/aliase")
+def aliase_seite(request: Request, q: str = ""):
+    con = _con()
+    akteure = [dict(r) for r in con.execute(
+        "SELECT a.*, (SELECT COUNT(DISTINCT dok) FROM dok_akteure WHERE akteur=a.id) AS n FROM akteure a")]
+    name_von = {}
+    for a in akteure:
+        a["schluessel"] = json.loads(a["schluessel"])
+        a["aliase"] = json.loads(a["aliase"])
+        for k in a["schluessel"]:
+            name_von[k] = a
+    if q:
+        ql = q.lower()
+        akteure = [a for a in akteure if any(ql in x.lower() for x in a["aliase"])]
+    akteure.sort(key=lambda a: (-a["n"], a["name"].lower()))
+    vorschlaege = [dict(r) | {"akteur_a": name_von.get(r["a"]), "akteur_b": name_von.get(r["b"])}
+                   for r in con.execute("SELECT * FROM alias_vorschlaege ORDER BY punkte DESC, a")]
+    entscheidungen = [dict(r) for r in con.execute("SELECT * FROM alias_entscheidungen ORDER BY zeit DESC")]
+    return vorlagen.TemplateResponse(request, "aliase.html", {
+        "reiter": "aliase", "akteure": akteure, "vorschlaege": vorschlaege, "entscheidungen": entscheidungen,
+        "q": q})
+
+
+@app.post("/aliase/entscheiden")
+def alias_entscheiden(a: str = Form(...), b: str = Form(""), entscheidung: str = Form(...)):
+    """zusammen | getrennt (Paar), allein (Schreibweise a von ihrem Akteur abtrennen), zuruecknehmen."""
+    if entscheidung not in ("zusammen", "getrennt", "allein", "zuruecknehmen"):
+        raise HTTPException(400)
+    con = _con()
+    modul2.entscheiden(con, a, b, None if entscheidung == "zuruecknehmen" else entscheidung)
+    modul2.lauf(cfg, log=lambda *_: None)
+    indizes_neu(cfg, con)
+    return RedirectResponse("/aliase", 303)
+
+
+@app.post("/aliase/zusammenfuehren")
+def akteure_zusammenfuehren(von: str = Form(...), nach: str = Form(...)):
+    """Zwei Akteure (nach ID) zusammenführen: je ein Schlüssel beider Seiten wird als „zusammen“ gemerkt."""
+    con = _con()
+    k = {r["id"]: json.loads(r["schluessel"])[0] for r in con.execute(
+        "SELECT id, schluessel FROM akteure WHERE id IN (?,?)", (von, nach))}
+    if len(k) != 2:
+        raise HTTPException(400, "Akteur nicht gefunden")
+    modul2.entscheiden(con, k[von], k[nach], "zusammen")
+    modul2.lauf(cfg, log=lambda *_: None)
+    indizes_neu(cfg, con)
+    return RedirectResponse("/aliase", 303)

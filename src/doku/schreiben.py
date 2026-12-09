@@ -268,8 +268,10 @@ def indizes(cfg, docs: list[dict]):
           **{k: v for k, v in fm.items() if k not in ("okf_version", "title", "description")}}
     zaehl = {j: sum(len(l) for l in t.values()) for j, t in baum.items()}
     jahre = sorted(baum, reverse=True)
+    extra = "\n\n* [Akteure](akteure/index.md) - Personen und Organisationen (Modul 2)" \
+        if (cfg.ablage / "akteure" / "index.md").exists() else ""
     atomar(wurzel, "---\n" + yaml.safe_dump(fm, sort_keys=False, allow_unicode=True) + "---\n\n# Ablage\n\n"
-           + "\n".join(f"* [{j}]({j}/index.md) - {zaehl[j]} Dokumente" for j in jahre) + "\n")
+           + "\n".join(f"* [{j}]({j}/index.md) - {zaehl[j]} Dokumente" for j in jahre) + extra + "\n")
     atomar(cfg.ablage / "Übersicht.md", "# Übersicht\n\n| Jahr | Anzahl |\n|---|---|\n"
            + "\n".join(f"| [{j}]({j}/Übersicht.md) | {zaehl[j]} |" for j in jahre) + "\n")
 

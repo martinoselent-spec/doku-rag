@@ -1,6 +1,10 @@
 {% extends "base.html" %}{% block inhalt %}
 <form method="post" action="/pruefen/thema">
 <div class="zeile"><span class="muted">{{ docs|length }} offene Fälle. Klick auf einen Fall öffnet Original und Felder.</span>
+<span>Modul: <a href="/pruefen" {% if not modul %}style="font-weight:600"{% endif %}>alle</a> ·
+<a href="/pruefen?modul=1" {% if modul=='1' %}style="font-weight:600"{% endif %}>1</a> ·
+<a href="/pruefen?modul=2" {% if modul=='2' %}style="font-weight:600"{% endif %}>2</a></span>
+{% if vorschlaege %}<a href="/aliase" class="tag pruefen">{{ vorschlaege }} Alias-Vorschläge</a>{% endif %}
 <span style="flex:1"></span>
 <span class="muted">Markierte</span><select name="thema">{% for t in themen %}<option>{{ t }}</option>{% endfor %}</select>
 <button>Thema zuweisen</button></div>
@@ -11,7 +15,7 @@
 <td>{{ d.felder.datum or '–' }}</td><td>{{ d.felder.absender or '–' }}</td>
 <td><a href="/dok/{{ d.id }}">{{ d.felder.betreff or d.nas_pfad.split('/')[-1] }}</a></td>
 <td>{{ d.felder.thema or '–' }}</td>
-<td>{% for g in d.gruende %}<span class="tag grund">{{ g }}</span>{% endfor %}</td><td>1</td>
+<td>{% for g in d.gruende %}<span class="tag grund">{{ g }}</span>{% endfor %}</td><td>{{ d.module|join(', ') }}</td>
 </tr>{% endfor %}</table>
 </form>
 {% endblock %}
