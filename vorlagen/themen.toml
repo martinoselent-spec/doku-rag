@@ -1,0 +1,34 @@
+# Themen und Stichwörter. Erste eindeutige Regel gewinnt, Treffer im Absender zählen dreifach.
+# Kein klarer Sieger -> "Unsortiert".
+
+[Versicherungen]
+stichwoerter = ["Versicherungsschein", "Police", "Beitragsrechnung", "Schadennummer", "Versicherungsnummer", "Versicherungsnachweis"]
+absender     = ["Allianz", "HUK", "DEVK", "VBL", "Versicherung"]
+
+["Behörden"]
+stichwoerter = ["Bescheid", "Aktenzeichen", "Rechtsbehelfsbelehrung", "Steuernummer"]
+absender     = ["Finanzamt", "Stadt ", "Landratsamt", "Bundesagentur", "Rentenversicherung"]
+
+[Finanzen]
+stichwoerter = ["Kontoauszug", "IBAN", "Depot", "Kreditvertrag", "Kreditkarte", "Mastercard", "offenen Betrag", "Darlehen"]
+absender     = ["Bank", "Sparkasse", "ING", "DiBa", "PayPal", "Hegner"]
+
+[Wohnung]
+stichwoerter = ["Nebenkosten", "Mietvertrag", "Vermieter", "Hausverwaltung", "Heizkosten", "Strom", "Gas"]
+absender     = ["Stadtwerke", "Hausverwaltung"]
+
+[Auto]
+stichwoerter = ["Kfz", "Fahrzeug", "Kennzeichen", "TÜV", "Werkstatt"]
+absender     = ["ADAC", "Autohaus"]
+
+[Gesundheit]
+stichwoerter = ["Arzt", "Praxis", "Krankenkasse", "Rezept", "Befund", "Diagnose"]
+absender     = ["AOK", "TK", "Barmer", "DAK", "Klinik"]
+
+[Arbeit]
+stichwoerter = ["Gehalt", "Lohn", "Entgeltabrechnung", "Arbeitgeber", "Arbeitsvertrag", "Verdienstabrechnung"]
+absender     = []
+
+["Verträge"]
+stichwoerter = ["Vertrag", "Kündigung", "Vertragsnummer", "Bestellung", "Rechnung"]
+absender     = []

@@ -1,0 +1,6 @@
+{% extends "base.html" %}{% block inhalt %}
+<p class="muted">Themen und Stichwörter (themen.toml). Nach dem Speichern wird beim nächsten Lauf nur „Unsortiert“ neu geprüft; deine manuellen Zuordnungen bleiben.</p>
+{% if fehler %}<p class="tag grund">{{ fehler }}</p>{% endif %}
+<form method="post"><textarea name="text" rows="34" style="width:100%;font-family:monospace">{{ text }}</textarea>
+<div class="zeile" style="margin-top:8px"><button class="primaer">Speichern</button></div></form>
+{% endblock %}

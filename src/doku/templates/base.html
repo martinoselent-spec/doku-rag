@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>doku-rag</title>
+<style>
+:root{--bg:#f7f7f8;--panel:#fff;--text:#1f2328;--muted:#6b7280;--border:#e5e7eb;--accent:#059669;
+--warn:#b45309;--warnbg:#fef3c7;--ok:#047857;--okbg:#d1fae5;--grey:#e5e7eb;--red:#b91c1c;--redbg:#fee2e2}
+@media (prefers-color-scheme:dark){:root{--bg:#111316;--panel:#1a1d21;--text:#e6e6e6;--muted:#9ca3af;
+--border:#2d3238;--accent:#34d399;--warn:#fbbf24;--warnbg:#3b2f0e;--ok:#6ee7b7;--okbg:#0f2e24;--grey:#2d3238;
+--red:#fca5a5;--redbg:#3a1414}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;gap:4px;align-items:center;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--border)}
+header b{margin-right:16px}header a{padding:6px 12px;border-radius:6px;color:var(--text);text-decoration:none}
+header a.aktiv{background:var(--grey);font-weight:600}
+main{padding:16px;max-width:1500px;margin:0 auto}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);border-radius:8px}
+th,td{padding:6px 8px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+th{font-weight:600;color:var(--muted);font-size:12px}a{color:var(--accent)}
+.tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;white-space:nowrap}
+.fertig{background:var(--okbg);color:var(--ok)}.pruefen{background:var(--warnbg);color:var(--warn)}
+.ignoriert,.geloescht{background:var(--grey);color:var(--muted)}.grund{background:var(--redbg);color:var(--red);margin:1px}
+input,select,textarea,button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:5px 8px}
+button{cursor:pointer}button.primaer{background:var(--accent);color:#fff;border:none}button.gefahr{color:var(--red)}
+.muted{color:var(--muted)}.zeile{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+</style></head><body>
+<header><b>doku-rag</b>
+<a href="/" class="{{ 'aktiv' if reiter=='dokumente' }}">Dokumente</a>
+<a href="/pruefen" class="{{ 'aktiv' if reiter=='pruefen' }}">Prüfen</a>
+<a href="/themen" class="{{ 'aktiv' if reiter=='themen' }}">Themen</a>
+<a href="/?status=ignoriert">Ignoriert</a>
+</header><main>{% block inhalt %}{% endblock %}</main></body></html>

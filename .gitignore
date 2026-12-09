@@ -1,0 +1,16 @@
+# Zugangsdaten nie committen
+secrets.txt
+Secrets.txt
+*.secret
+smb-auth
+
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# Arbeitsdaten gehören nicht ins Repo
+doku.sqlite*
+arbeit/
+Ablage/

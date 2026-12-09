@@ -1,0 +1,27 @@
+[project]
+name = "doku-rag"
+version = "0.1.0"
+description = "Modul 1: PDFs und E-Mails vom NAS in OKF-Markdown umwandeln"
+requires-python = ">=3.12"
+dependencies = [
+    "pymupdf>=1.26",
+    "html2text>=2024.2.26",
+    "pyyaml>=6.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.9",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+doku = "doku.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/doku"]

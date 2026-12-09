@@ -1,0 +1,155 @@
+"""Ende-zu-Ende-Test mit künstlichen Dateien (ohne NAS, ohne echte Daten)."""
+
+import email.message
+import importlib
+import json
+import shutil
+
+import pymupdf
+import pytest
+
+from doku import config, db, okf
+from doku.lauf import lauf, sha256
+
+BRIEF = """Finanzamt Musterstadt · Hauptstraße 1 · 12345 Musterstadt
+
+Herrn
+Max Muster
+Beispielweg 2
+12345 Musterstadt
+
+Musterstadt, 14.03.2026
+
+Betreff: Einkommensteuerbescheid 2025
+
+Sehr geehrter Herr Muster,
+anbei erhalten Sie den Bescheid. Aktenzeichen 123/456. Rechtsbehelfsbelehrung siehe Rückseite.
+"""
+
+
+def _pdf(text: str, als_bild=False) -> bytes:
+    doc = pymupdf.open()
+    seite = doc.new_page()
+    seite.insert_text((50, 60), text, fontsize=11)
+    if als_bild:  # Scan simulieren: Seite als Bild ohne Textebene
+        pix = seite.get_pixmap(dpi=200)
+        doc = pymupdf.open()
+        doc.new_page().insert_image(pymupdf.Rect(0, 0, 595, 842), pixmap=pix)
+    return doc.tobytes()
+
+
+def _mail(betreff, anhang: bytes | None = None, werbung=False) -> bytes:
+    m = email.message.EmailMessage()
+    m["From"] = "Service <service@huk.example>"
+    m["To"] = "max@example.org"
+    m["Subject"] = betreff
+    m["Date"] = "Sat, 02 May 2026 08:14:00 +0200"
+    m["Message-ID"] = "<abc123@huk.example>"
+    if werbung:
+        m["List-Unsubscribe"] = "<mailto:weg@example.org>"
+    m.set_content("Guten Tag,\nanbei Ihre Beitragsrechnung zum Versicherungsschein.\n")
+    if anhang is not None:
+        m.add_attachment(anhang, maintype="application", subtype="pdf", filename="Beitragsrechnung.pdf")
+    return m.as_bytes()
+
+
+@pytest.fixture
+def umgebung(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOKU_HOME", str(tmp_path))
+    cfg = config.laden()
+    dateien = {
+        "brief.pdf": _pdf(BRIEF),
+        "scan.pdf": _pdf(BRIEF.replace("2025", "2024"), als_bild=True),
+        "beitrag.eml": _mail("Ihre Beitragsrechnung 2026", _pdf("Beitragsrechnung 2026\nVersicherungsschein 99")),
+        "kaputt-anhang.eml": _mail("Rechnung mit kaputtem Anhang", b"%PDF-1.4 kaputt"),
+        "newsletter.eml": _mail("Angebote der Woche", werbung=True),
+        "foto.jpg": b"\xff\xd8\xff\xe0 kein pdf",
+        "leer.pdf": b"",
+    }
+    con = db.verbinden(cfg.db_pfad)
+    for name, daten in dateien.items():
+        p = cfg.originale / "Inbox" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(daten)
+        con.execute("INSERT INTO dateien VALUES (?,?,?,?,0)",
+                    (f"Inbox/{name}", len(daten), "2026-12-01T00:00:00", sha256(p)))
+    con.commit()
+    return cfg, con
+
+
+def _status(con):
+    return {r["nas_pfad"].split("/")[-1]: dict(r) for r in con.execute("SELECT * FROM dokumente")}
+
+
+def test_lauf_ende_zu_ende(umgebung):
+    cfg, con = umgebung
+    z = lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    assert z["fehler"] == 0 and z["verarbeitet"] == 7
+    s = _status(con)
+    assert s["brief.pdf"]["status"] == "fertig"
+    assert json.loads(s["brief.pdf"]["felder"])["thema"] == "Behörden"
+    assert json.loads(s["scan.pdf"]["felder"])["datum"] == "2026-03-14"  # per OCR gelesen
+    assert s["beitrag.eml"]["status"] == "fertig"
+    assert "attachment_failed" in s["kaputt-anhang.eml"]["fehler"]
+    assert s["newsletter.eml"]["status"] == "ignoriert" and s["newsletter.eml"]["md_pfad"] is None
+    assert s["foto.jpg"]["fehler"] == "unsupported" and s["foto.jpg"]["md_pfad"] is None
+    assert s["leer.pdf"]["fehler"] == "empty"
+
+    brief = (cfg.ablage / s["brief.pdf"]["md_pfad"]).read_text()
+    assert brief.startswith("---\ntype: Brief\n") and "x-doku-id: " + s["brief.pdf"]["id"] in brief
+    assert (cfg.ablage / "2026" / "Behörden" / "Übersicht.md").exists()
+    assert okf.pruefen(cfg.ablage) == []
+    assert z["okf_probleme"] == 0
+
+    # Idempotenz: zweiter Lauf tut nichts
+    assert lauf(cfg, ohne_nas=True, log=lambda *_: None)["verarbeitet"] == 0
+
+
+def test_notizen_bleiben_und_themenwechsel(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    d = _status(con)["brief.pdf"]
+    md = cfg.ablage / d["md_pfad"]
+    md.write_text(md.read_text().replace("# Notizen\n", "# Notizen\n\nMeine Notiz\n")
+                  .replace("type: Brief\n", "type: Brief\nmein-schluessel: 1\n"))
+    db.korrektur_setzen(con, d["id"], "thema", "Finanzen")
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    neu = cfg.ablage / _status(con)["brief.pdf"]["md_pfad"]
+    assert "/Finanzen/" in str(neu) and not md.exists()
+    text = neu.read_text()
+    assert "Meine Notiz" in text and "mein-schluessel: 1" in text
+    assert "**Thema geändert**" in (cfg.ablage / "log.md").read_text()
+    assert okf.pruefen(cfg.ablage) == []
+
+
+def test_web_pruefen_und_anhang_ersetzen(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    from fastapi.testclient import TestClient
+    import doku.web
+    web = importlib.reload(doku.web)
+    c = TestClient(web.app)
+    assert c.get("/").status_code == 200
+    r = c.get("/pruefen")
+    assert r.status_code == 200 and "Rechnung mit kaputtem Anhang" in r.text
+
+    mail_id = _status(con)["kaputt-anhang.eml"]["id"]
+    assert "Hochladen" in c.get(f"/dok/{mail_id}").text
+    r = c.post(f"/dok/{mail_id}/anhang/1", files={"datei": ("neu.pdf", _pdf("Rechnung 2026\nBetrag 12,00 EUR"))})
+    assert r.status_code == 200
+    d = db.dok(con, mail_id)
+    assert "attachment_failed" not in (d["fehler"] or "")
+    text = (cfg.ablage / d["md_pfad"]).read_text()
+    assert "status: nachbearbeitet" in text and "nacharbeit/" in text
+    assert okf.pruefen(cfg.ablage) == []
+
+    # mehrere Dokumente auf einmal einem Thema zuweisen
+    ids = [d["id"] for d in _status(con).values() if d["md_pfad"]]
+    c.post("/pruefen/thema", data={"ids": ids, "thema": "Verträge"})
+    assert {json.loads(d["felder"])["thema"] for d in _status(con).values() if d["md_pfad"]} == {"Verträge"}
+
+    # Löschen sperrt den Hash
+    c.post(f"/dok/{mail_id}/loeschen")
+    assert db.dok(con, mail_id)["status"] == "geloescht"
+    assert not (cfg.nacharbeit / mail_id).exists()
+    assert okf.pruefen(cfg.ablage) == []
