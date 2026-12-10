@@ -48,6 +48,9 @@ STANDARD = {
     "kandidaten": 50,
     "rrf_k": 60,
     "top": 10,
+    "dubletten_aehnlich": 0.85,  # Wortüberlappung (Jaccard), ab der zwei Treffer gleichen Datums als Dublette gelten
+    "zeit_kandidaten": 30,  # „letzte/neueste“: so viele beste Dokumente werden nach Datum umsortiert …
+    "zeit_anteil": 0.6,  # … sofern ihr Wert mindestens dieser Anteil des besten ist
 }
 
 SCHEMA = """
@@ -99,6 +102,32 @@ def sperre(cfg):
     with open(cfg.arbeit / "modul3.lock", "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
+
+
+def laeuft(cfg) -> bool:
+    """Hält gerade ein Lauf die Sperre? (ohne sie zu übernehmen)"""
+    try:
+        with sperre(cfg):
+            return False
+    except BlockingIOError:
+        return True
+
+
+def status(cfg, con) -> dict:
+    """Kennzahlen für die Weboberfläche, nur Anzahlen."""
+    q = lambda sql: con.execute(sql).fetchone()[0]  # noqa: E731
+    z = {"laeuft": laeuft(cfg), "dokumente": len(_dokumente(con)),
+         "mit_chunks": q("SELECT count(*) FROM chunk_stand"), "chunks": q("SELECT count(*) FROM chunks"),
+         "ausgewertet": q("SELECT count(*) FROM bez_stand WHERE status='ok'"),
+         "fehler": q("SELECT count(*) FROM bez_stand WHERE status='fehler'"),
+         "belegt": q("SELECT count(*) FROM beziehungen WHERE status IN ('belegt','bestaetigt')"),
+         "pruefen": q("SELECT count(*) FROM beziehungen WHERE status='pruefen'"), "ende": None}
+    log = cfg.arbeit / "modul3.log"
+    if log.exists():
+        zeilen = log.read_text(encoding="utf-8").strip().splitlines()
+        if zeilen:
+            z["ende"] = zeilen[-1].split(" ", 1)[0]
+    return z
 
 
 def _dokumente(con):
@@ -365,6 +394,28 @@ def _md_stand(pfad: Path, inhalt) -> str:
     return f"{st.st_mtime_ns}:{st.st_size}:{h}"
 
 
+def akteure_zuordnen(con, akteure) -> int:
+    """Akteure der Beziehungen nach den aktuellen Aliasen neu bestimmen. Modul 2 führt Akteure zusammen oder trennt
+    sie (Reiter „Aliase“); danach zeigen alte IDs ins Leere. Gibt die Zahl geänderter Beziehungen zurück."""
+    idx = bez.akteur_index(akteure)
+    n = 0
+    with con:
+        for r in con.execute("SELECT id, subjekt, objekt, subjekt_akteur, objekt_akteur FROM beziehungen").fetchall():
+            s, o = bez.akteur_von(r["subjekt"], idx), bez.akteur_von(r["objekt"], idx)
+            if (s, o) != (r["subjekt_akteur"], r["objekt_akteur"]):
+                con.execute("UPDATE beziehungen SET subjekt_akteur=?, objekt_akteur=? WHERE id=?", (s, o, r["id"]))
+                n += 1
+    return n
+
+
+def md_aktualisieren(cfg, con=None) -> int:
+    """Nach Modul 2: Akteur-Links in `# Beziehungen` an die aktuellen Akteure anpassen (ohne LLM)."""
+    con = con or verbinden(cfg.db_pfad)
+    akteure = akteure_laden(con)
+    akteure_zuordnen(con, akteure)
+    return md_alle(cfg, con, _dokumente(con), akteure)
+
+
 def md_alle(cfg, con, docs, akteure) -> int:
     geaendert = 0
     for d in docs:
@@ -466,6 +517,8 @@ def _lauf(cfg, c, limit, phasen, log) -> dict:
             z[f"bez_{status}"] = n
         z["bez_dok_gekuerzt"] = con.execute(f"SELECT count(*) FROM bez_stand WHERE gekuerzt=1 AND dok IN ({frage})",
                                             ids).fetchone()[0]
+        akteure = akteure_laden(con)  # Modul 2 kann während des Laufs Akteure geändert haben
+        z["akteure_neu_zugeordnet"] = akteure_zuordnen(con, akteure)
         z["md_geaendert"] = md_alle(cfg, con, docs, akteure)
         z["okf_probleme"] = len(okf.pruefen(cfg.ablage))
     z["sekunden"] = round(time.time() - t0)

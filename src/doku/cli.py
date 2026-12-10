@@ -39,6 +39,8 @@ def main():
         from .lauf import indizes_neu
         from .modul2 import lauf as modul2_lauf
         modul2_lauf(cfg)
+        from .modul3 import md_aktualisieren
+        md_aktualisieren(cfg)
         indizes_neu(cfg, db.verbinden(cfg.db_pfad))
     elif a.befehl == "index":
         from .modul3 import lauf as modul3_lauf
@@ -57,6 +59,8 @@ def main():
             seite = f" S. {t['seite_von']}" if t["seite_von"] else ""
             print(f"{t['wert']:.4f}  {f.get('datum') or '–'}  {f.get('absender') or '–'}  {t['md_pfad']}{seite}")
             print("    " + t["text"][:200].replace("\n", " "))
+            if t["dubletten"]:
+                print(f"    + {len(t['dubletten'])} gleich abgelegt: " + ", ".join(x["md_pfad"] for x in t["dubletten"]))
     elif a.befehl == "okf":
         from .okf import pruefen
         probleme = pruefen(cfg.ablage)

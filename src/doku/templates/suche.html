@@ -5,7 +5,7 @@
 {% if q and not treffer and not fehler %}<p class="muted">keine Treffer</p>{% endif %}
 {% if treffer %}<table><tr><th>Datum</th><th>Absender</th><th>Betreff</th><th>Fundstelle</th><th>Textstelle</th></tr>
 {% for t in treffer %}<tr><td>{{ t.felder.datum or '–' }}</td><td>{{ t.felder.absender or '–' }}</td>
-<td><a href="/dok/{{ t.dok }}">{{ t.felder.betreff or t.md_pfad.split('/')[-1] }}</a></td>
+<td><a href="/dok/{{ t.dok }}">{{ t.felder.betreff or t.md_pfad.split('/')[-1] }}</a>{% if t.dubletten %}<br><span class="muted">gleich abgelegt: {% for x in t.dubletten %}<a href="/dok/{{ x.id }}">{{ loop.index }}</a>{{ ', ' if not loop.last }}{% endfor %}</span>{% endif %}</td>
 <td class="muted">{{ 'Mail' if t.quelle=='original' and not t.seite_von else ('' if t.quelle=='original' else 'Anhang ' ~ t.quelle[7:]) }}{% if t.seite_von %} S. {{ t.seite_von }}{% if t.seite_bis != t.seite_von %}–{{ t.seite_bis }}{% endif %}{% endif %}</td>
 <td style="white-space:pre-wrap;max-width:700px">{{ t.text[:400] }}{% if t.text|length > 400 %} …{% endif %}</td></tr>{% endfor %}</table>{% endif %}
 {% endblock %}

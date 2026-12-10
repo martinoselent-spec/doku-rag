@@ -1,12 +1,14 @@
 """Modul 3a: Chunks, Embeddings, Suche, Beziehungen (künstliche Daten, LLM und Embeddings ersetzt)."""
 
+import json
+
 import yaml
 
 from doku import chunks as ch
 from doku import modul3, okf
 from doku.beziehungen import beleg_finden, eingabetext, norm
 from doku.lauf import lauf
-from doku.suche import Suche
+from doku.suche import Suche, dublette, gruppieren, zeitbezug
 
 from test_modul1 import _status, umgebung  # noqa: F401 (Fixture)
 
@@ -85,6 +87,50 @@ def test_suche_hybrid(umgebung):
     assert Suche(cfg, con).suchen("Beitragsrechnung Versicherungsschein")[0]["quelle"] in ("original", "anhang-1")
 
 
+def test_zeitbezug_und_dubletten():
+    assert zeitbezug("Was war die letzte Mahnung der Bank?") == "neu"
+    assert zeitbezug("Neueste Rechnung Telekom") == "neu"
+    assert zeitbezug("älteste Police der HUK") == "alt"
+    assert zeitbezug("Rechnung Telekom September") is None
+    w = set("sehr geehrter herr muster ihre rechnung über 47 85 eur vom 30 09 2026 kundennummer 274830".split())
+    a = {"datum": "2026-09-30", "woerter": w, "werte": frozenset({"47.85", "274830"})}
+    scan = {**a, "woerter": w - {"sehr"} | {"geehiter"}}  # zweiter Scan, OCR leicht anders
+    andere = {**a, "werte": frozenset({"56.94", "274830"})}  # gleicher Absender, anderer Betrag
+    spaeter = {**a, "datum": "2026-10-31"}
+    assert dublette(a, scan, 0.85) and not dublette(a, andere, 0.85) and not dublette(a, spaeter, 0.85)
+    info = {"a": a, "b": andere, "c": scan, "d": spaeter}
+    assert gruppieren(["a", "b", "c", "d"], info, 0.85) == [["a", "c"], ["b"], ["d"]]
+
+
+def test_suche_dubletten_und_zeit(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    con = modul3.verbinden(cfg.db_pfad)
+    s = Suche(cfg, con)
+    treffer = s.suchen("Einkommensteuerbescheid Aktenzeichen")
+    assert len({t["dok"] for t in treffer}) == len(treffer)  # ein Treffer je Dokument
+    assert all("dubletten" in t for t in treffer)
+    # Kopie eines Dokuments mit gleichem Text: wird beim Original als Dublette geführt
+    orig = treffer[0]["dok"]
+    con.execute("INSERT INTO dokumente (id, felder, md_pfad) SELECT 'kopie', felder, md_pfad FROM dokumente WHERE id=?",
+                (orig,))
+    con.execute("INSERT INTO chunks (dok, nr, quelle, seite_von, seite_bis, art, text, kopf, embed_hash) "
+                "SELECT 'kopie', nr, quelle, seite_von, seite_bis, art, text, kopf, embed_hash FROM chunks WHERE dok=?",
+                (orig,))
+    con.execute("INSERT INTO chunks_fts (rowid, kopf, text) SELECT id, kopf, text FROM chunks WHERE dok='kopie'")
+    con.execute("INSERT INTO dok_werte (id, werte) SELECT 'kopie', werte FROM dok_werte WHERE id=?", (orig,))
+    con.commit()
+    treffer = s.suchen("Einkommensteuerbescheid Aktenzeichen")
+    gruppe = {treffer[0]["dok"]} | {x["id"] for x in treffer[0]["dubletten"]}
+    assert {orig, "kopie"} <= gruppe  # Testdaten enthalten den Bescheid schon doppelt
+    assert not {orig, "kopie"} & {t["dok"] for t in treffer[1:]}
+    # „neueste“: unter den passenden Dokumenten steht das mit dem spätesten Datum vorn
+    alle = s.suchen("Schreiben", top=10)
+    neu = s.suchen("neuestes Schreiben", top=10)
+    daten = [json.loads(t["felder"]).get("datum") for t in neu if json.loads(t["felder"]).get("datum")]
+    assert len(alle) >= 2 and daten[0] == max(daten)
+
+
 def test_fehler_und_wiederaufnahme(umgebung, server):
     cfg, con = umgebung
     server.weg = True  # Server weg: Lauf bricht nach drei Ausfällen ab, Modul 1 und 2 laufen trotzdem
@@ -152,3 +198,24 @@ def test_abgeschnittene_antwort_wird_nicht_wiederholt(umgebung, server, monkeypa
     assert n >= 1 and server.chat_aufrufe - vorher == n  # je Dokument nur ein Aufruf
     z = modul3.lauf(cfg, log=lambda *_: None)
     assert z["bez_dok_aufgegeben"] == n and server.chat_aufrufe - vorher == n
+
+
+def test_status_und_akteure_nachziehen(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    con = modul3.verbinden(cfg.db_pfad)
+    st = modul3.status(cfg, con)
+    assert not st["laeuft"] and st["ende"] and st["chunks"] > 0 and st["belegt"] == 2
+    with modul3.sperre(cfg):
+        assert modul3.laeuft(cfg)
+    # Modul 2 benennt einen Akteur um: Links in # Beziehungen zeigen danach wieder auf eine vorhandene Seite
+    con.execute("UPDATE beziehungen SET subjekt_akteur='organisationen/gibt-es-nicht'")
+    con.execute("UPDATE bez_stand SET md_stand=NULL")
+    con.commit()
+    modul3.md_aktualisieren(cfg)
+    assert okf.pruefen(cfg.ablage) == []
+    from fastapi.testclient import TestClient
+    import importlib
+    from doku import web
+    importlib.reload(web)
+    assert "Modul 3a" in TestClient(web.app).get("/").text

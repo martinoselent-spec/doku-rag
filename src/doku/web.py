@@ -29,6 +29,12 @@ GRUENDE = {
 }
 
 
+def _modul2(cfg):
+    """Modul 2 neu, danach die Akteur-Links der Beziehungen (Modul 3) nachziehen."""
+    modul2.lauf(cfg, log=lambda *_: None)
+    modul3.md_aktualisieren(cfg)
+
+
 def _con():
     return modul3.verbinden(cfg.db_pfad)
 
@@ -81,7 +87,7 @@ def dokumente(request: Request, status: str = "", q: str = ""):
     return vorlagen.TemplateResponse(request, "dokumente.html", {
         "reiter": "dokumente", "docs": _liste(status or None, q), "status": status, "q": q,
         "zaehl": zaehl, "letzter": dict(letzter) if letzter else None,
-        "laeuft": _lauf_sperre.locked()})
+        "laeuft": _lauf_sperre.locked(), "m3": modul3.status(cfg, con)})
 
 
 @app.get("/pruefen")
@@ -137,7 +143,7 @@ def _neu(con, *doc_ids):
     ereignisse = []
     for doc_id in doc_ids:
         verarbeiten(cfg, con, db.dok(con, doc_id), ereignisse)
-    modul2.lauf(cfg, log=lambda *_: None)
+    _modul2(cfg)
     indizes_neu(cfg, con)
     if ereignisse:
         log_schreiben(cfg, ereignisse)
@@ -226,7 +232,7 @@ def loeschen(doc_id: str):
     con.execute("UPDATE dokumente SET status='geloescht', md_pfad=NULL, aktualisiert=? WHERE id=?",
                 (db.jetzt(), doc_id))
     con.commit()
-    modul2.lauf(cfg, log=lambda *_: None)  # Akteur-Seiten ohne das gelöschte Dokument
+    _modul2(cfg)  # Akteur-Seiten ohne das gelöschte Dokument
     indizes_neu(cfg, con)
     return RedirectResponse("/pruefen", 303)
 
@@ -274,7 +280,7 @@ def wert_korrigieren(doc_id: str, schluessel: str = Form(...), wert: str = Form(
         raise HTTPException(400, "Wert fehlt")
     modul2.wert_korrigieren(con, doc_id, schluessel,
                             {"setzen": wert.strip(), "verwerfen": "", "zuruecksetzen": None}[aktion])
-    modul2.lauf(cfg, log=lambda *_: None)
+    _modul2(cfg)
     return RedirectResponse(f"/dok/{doc_id}#werte", 303)
 
 
@@ -308,7 +314,7 @@ def alias_entscheiden(a: str = Form(...), b: str = Form(""), entscheidung: str =
         raise HTTPException(400)
     con = _con()
     modul2.entscheiden(con, a, b, None if entscheidung == "zuruecknehmen" else entscheidung)
-    modul2.lauf(cfg, log=lambda *_: None)
+    _modul2(cfg)
     indizes_neu(cfg, con)
     return RedirectResponse("/aliase", 303)
 
@@ -322,7 +328,7 @@ def akteure_zusammenfuehren(von: str = Form(...), nach: str = Form(...)):
     if len(k) != 2:
         raise HTTPException(400, "Akteur nicht gefunden")
     modul2.entscheiden(con, k[von], k[nach], "zusammen")
-    modul2.lauf(cfg, log=lambda *_: None)
+    _modul2(cfg)
     indizes_neu(cfg, con)
     return RedirectResponse("/aliase", 303)
 
