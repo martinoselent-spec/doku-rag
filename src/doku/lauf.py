@@ -17,7 +17,7 @@ from datetime import date
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from . import LESE_VERSION, SCHREIB_VERSION, db, felder, mail, modul2, modul3, nas, okf, pdf, schreiben
+from . import LESE_VERSION, LESE_VERSION_MAIL, SCHREIB_VERSION, db, felder, mail, modul2, modul3, nas, okf, pdf, schreiben
 
 OHNE_MD = {"unsupported", "empty", "corrupt", "encrypted", "no_text", "too_large"}
 MAX_VERSUCHE = 3
@@ -150,7 +150,8 @@ def lesen(cfg, d: dict, korr: dict) -> dict:
     ersatz_key = {str(nr): sha256(p) for nr, p in sorted(ersatz.items())}
     if cache.exists():
         c = json.loads(cache.read_text(encoding="utf-8"))
-        if c.get("lese_version") == LESE_VERSION and c.get("ocr") == ocr \
+        version = LESE_VERSION_MAIL if c.get("typ") == "mail" else LESE_VERSION
+        if c.get("lese_version") == version and c.get("ocr") == ocr \
                 and c.get("ersatz", {}) == ersatz_key:
             return c
     pfad = cfg.originale / d["nas_pfad"]
@@ -166,7 +167,7 @@ def lesen(cfg, d: dict, korr: dict) -> dict:
             mail.ersetzen(erg, ersatz, cfg)
     else:
         erg = {"typ": "unbekannt", "fehler": ["unsupported"]}
-    erg["lese_version"] = LESE_VERSION
+    erg["lese_version"] = LESE_VERSION_MAIL if erg["typ"] == "mail" else LESE_VERSION
     erg["ocr"] = ocr
     erg["ersatz"] = ersatz_key
     schreiben.atomar(cache, json.dumps(erg, ensure_ascii=False))
@@ -243,6 +244,60 @@ def _speichern(con, d, typ, status, fehler, pruefen, f, md_pfad):
     con.commit()
 
 
+def mails_veraltet(cfg, con):
+    """Mails, deren Lesung älter als LESE_VERSION_MAIL ist, neu verarbeiten lassen (PDFs nicht)."""
+    for r in con.execute("SELECT id FROM dokumente WHERE typ='mail' AND status NOT IN ('geloescht', 'ersetzt')").fetchall():
+        cache = cfg.arbeit / "lesung" / f"{r['id']}.json"
+        if cache.exists() and json.loads(cache.read_text(encoding="utf-8")).get("lese_version") != LESE_VERSION_MAIL:
+            con.execute("UPDATE dokumente SET version=0, versuche=0 WHERE id=?", (r["id"],))
+    con.commit()
+
+
+def _gelesene_anhaenge(lesung) -> int:
+    return sum(1 for a in lesung.get("anhaenge", []) if a.get("seiten"))
+
+
+def mails_neu_exportiert(cfg, con, log=print) -> int:
+    """Gleiche Message-ID (mit gleichem Betreff und Datum), anderer Inhalt = dieselbe Mail neu exportiert (z. B. jetzt mit Anhängen).
+    Behalten wird die Fassung mit den meisten gelesenen Anhängen; die anderen werden „ersetzt“:
+    ihre .md verschwindet, ihr NAS-Pfad steht als Dublette bei der behaltenen Fassung."""
+    gruppen = {}
+    for r in con.execute("SELECT id FROM dokumente WHERE typ='mail' AND status IN ('fertig','pruefen','ignoriert')"):
+        cache = cfg.arbeit / "lesung" / f"{r['id']}.json"
+        if not cache.exists():
+            continue
+        lesung = json.loads(cache.read_text(encoding="utf-8"))
+        kopf = lesung.get("kopf") or {}
+        if kopf.get("message_id"):  # Betreff und Datum müssen auch passen (manche Programme vergeben IDs doppelt)
+            schluessel = (kopf["message_id"], kopf.get("betreff"), kopf.get("datum"))
+            gruppen.setdefault(schluessel, []).append((_gelesene_anhaenge(lesung), r["id"]))
+    ersetzt = 0
+    for liste in gruppen.values():
+        if len(liste) < 2:
+            continue
+        liste.sort(reverse=True)
+        behalten = db.dok(con, liste[0][1])
+        for _, doc_id in liste[1:]:
+            alt = db.dok(con, doc_id)
+            if alt["md_pfad"]:
+                (cfg.ablage / alt["md_pfad"]).unlink(missing_ok=True)
+            for p in [alt["nas_pfad"]] + alt["dubletten"]:
+                if p not in behalten["dubletten"] and p != behalten["nas_pfad"]:
+                    behalten["dubletten"].append(p)
+            con.execute("UPDATE dokumente SET status='ersetzt', md_pfad=NULL, aktualisiert=? WHERE id=?",
+                        (db.jetzt(), doc_id))
+            con.execute("INSERT OR IGNORE INTO korrekturen SELECT ?, feld, wert, zeit FROM korrekturen WHERE id=?",
+                        (behalten["id"], doc_id))  # deine Korrekturen wandern mit
+            ersetzt += 1
+        con.execute("UPDATE dokumente SET dubletten=?, version=0 WHERE id=?",
+                    (json.dumps(behalten["dubletten"]), behalten["id"]))
+        verarbeiten(cfg, con, db.dok(con, behalten["id"]))
+    con.commit()
+    if ersetzt:
+        log(f"Neu exportierte Mails: {ersetzt} ältere Fassungen ersetzt")
+    return ersetzt
+
+
 def indizes_neu(cfg, con):
     docs = [db.dok(con, r["id"]) for r in con.execute(
         "SELECT id FROM dokumente WHERE md_pfad IS NOT NULL AND status IN ('fertig','pruefen')")]
@@ -266,7 +321,8 @@ def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -
         con.execute("UPDATE dokumente SET status='pruefen', fehler='too_large', version=? WHERE id=?",
                     (SCHREIB_VERSION, r["id"]))
 
-    offen = con.execute("""SELECT id FROM dokumente WHERE status NOT IN ('geloescht')
+    mails_veraltet(cfg, con)
+    offen = con.execute("""SELECT id FROM dokumente WHERE status NOT IN ('geloescht', 'ersetzt')
                            AND version < ? AND versuche < ?""",
                         (SCHREIB_VERSION, MAX_VERSUCHE)).fetchall()
     ereignisse = []
@@ -285,6 +341,8 @@ def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -
             log(f"  FEHLER    {d['nas_pfad']}: {e}")
             (cfg.arbeit / "fehler.log").open("a").write(
                 f"{db.jetzt()} {d['nas_pfad']}\n{traceback.format_exc()}\n")
+
+    zahlen["ersetzt"] = mails_neu_exportiert(cfg, con, log)
 
     try:  # Modul 2: Werte und Aliase; ein Fehler hier hält Modul 1 nicht auf
         m2 = modul2.lauf(cfg, log=log)

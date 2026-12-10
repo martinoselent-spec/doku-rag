@@ -187,6 +187,9 @@ def dokument(cfg, d: dict, lesung: dict, alter_pfad: Path | None) -> Path:
                 k = a["mail"]["kopf"]
                 body += [f"Weitergeleitete Mail von {k.get('von')} vom {_de(k.get('datum'))}, "
                          f"Betreff: {k.get('betreff')}", "", a["mail"]["text"] or "", ""]
+            elif a["status"] == "fehlt":
+                body += ["*(Anhang fehlt in der Mail-Datei: 0 Byte, beim Export nicht mitgespeichert. "
+                         "Bessere Fassung in „Prüfen“ hochladen oder die Mail neu exportieren)*", ""]
             elif a["status"] == "fehler":
                 body += ["*(Anhang konnte nicht gelesen werden, siehe Prüfen)*", ""]
             else:

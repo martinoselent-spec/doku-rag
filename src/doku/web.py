@@ -25,7 +25,8 @@ GRUENDE = {
     "betreff": "Betreff fehlt", "thema": "Unsortiert", "unsupported": "Dateityp nicht unterstützt",
     "empty": "Datei leer", "corrupt": "nicht lesbar", "encrypted": "verschlüsselt",
     "no_text": "kein Text (auch nach OCR)", "ocr_low": "OCR unsicher", "truncated": "PDF abgeschnitten",
-    "attachment_failed": "Anhang gescheitert", "too_large": "zu groß", "fields_missing": None,
+    "attachment_failed": "Anhang gescheitert",
+    "attachment_missing": "Anhang fehlt in der Mail-Datei", "too_large": "zu groß", "fields_missing": None,
 }
 
 
