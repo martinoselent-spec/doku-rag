@@ -152,3 +152,24 @@ def test_abgeschnittene_antwort_wird_nicht_wiederholt(umgebung, server, monkeypa
     assert n >= 1 and server.chat_aufrufe - vorher == n  # je Dokument nur ein Aufruf
     z = modul3.lauf(cfg, log=lambda *_: None)
     assert z["bez_dok_aufgegeben"] == n and server.chat_aufrufe - vorher == n
+
+
+def test_status_und_akteure_nachziehen(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    con = modul3.verbinden(cfg.db_pfad)
+    st = modul3.status(cfg, con)
+    assert not st["laeuft"] and st["ende"] and st["chunks"] > 0 and st["belegt"] == 2
+    with modul3.sperre(cfg):
+        assert modul3.laeuft(cfg)
+    # Modul 2 benennt einen Akteur um: Links in # Beziehungen zeigen danach wieder auf eine vorhandene Seite
+    con.execute("UPDATE beziehungen SET subjekt_akteur='organisationen/gibt-es-nicht'")
+    con.execute("UPDATE bez_stand SET md_stand=NULL")
+    con.commit()
+    modul3.md_aktualisieren(cfg)
+    assert okf.pruefen(cfg.ablage) == []
+    from fastapi.testclient import TestClient
+    import importlib
+    from doku import web
+    importlib.reload(web)
+    assert "Modul 3a" in TestClient(web.app).get("/").text

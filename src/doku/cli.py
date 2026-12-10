@@ -39,6 +39,8 @@ def main():
         from .lauf import indizes_neu
         from .modul2 import lauf as modul2_lauf
         modul2_lauf(cfg)
+        from .modul3 import md_aktualisieren
+        md_aktualisieren(cfg)
         indizes_neu(cfg, db.verbinden(cfg.db_pfad))
     elif a.befehl == "index":
         from .modul3 import lauf as modul3_lauf
