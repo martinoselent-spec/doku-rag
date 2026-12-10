@@ -48,6 +48,9 @@ STANDARD = {
     "kandidaten": 50,
     "rrf_k": 60,
     "top": 10,
+    "dubletten_aehnlich": 0.85,  # Wortüberlappung (Jaccard), ab der zwei Treffer gleichen Datums als Dublette gelten
+    "zeit_kandidaten": 30,  # „letzte/neueste“: so viele beste Dokumente werden nach Datum umsortiert …
+    "zeit_anteil": 0.6,  # … sofern ihr Wert mindestens dieser Anteil des besten ist
 }
 
 SCHEMA = """

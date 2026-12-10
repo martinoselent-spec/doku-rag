@@ -1,7 +1,12 @@
 """Modul 3a: Hybridsuche über die Chunks. Vektor (Kosinus, numpy) und Volltext (SQLite FTS5, BM25)
 werden per Reciprocal Rank Fusion (RRF) zusammengeführt. Übernommen aus dem alten `suche.py`, ohne sqlite-vec:
-bei einigen tausend Chunks reicht eine Matrix im Speicher."""
+bei einigen tausend Chunks reicht eine Matrix im Speicher.
 
+Treffer sind Dokumente (bester Chunk je Dokument). Dubletten (gleiches Datum, fast gleicher Text, gleiche Beträge und
+Kennungen, etwa dieselbe Mail zweimal oder ein Brief zweimal gescannt) werden zu einem Treffer zusammengefasst.
+Fragen nach „letzte/neueste“ oder „älteste“ ordnen die besten Treffer nach Datum."""
+
+import json
 import re
 import unicodedata
 
@@ -15,8 +20,44 @@ welche welcher welches welchen ich mich mir mein meine meinem meinen du sie er e
 noch auch nur so dass da als um alles alle jede jeder""".split())
 
 
+NEU = {"letzte", "letzten", "letzter", "letztes", "neueste", "neuesten", "neuester", "neuestes", "aktuellste",
+       "aktuellsten", "aktuellster", "jüngste", "jüngsten", "jüngster", "zuletzt"}
+ALT = {"älteste", "ältesten", "ältester", "ältestes", "früheste", "frühesten", "frühester", "erste", "ersten", "erster",
+       "erstes"}
+
+
 class LeereAnfrage(ValueError):
     pass
+
+
+def zeitbezug(frage: str) -> str | None:
+    """'neu', 'alt' oder None je nachdem, ob die Frage nach dem neuesten oder ältesten Dokument fragt."""
+    woerter = set(re.findall(r"\w+", unicodedata.normalize("NFKC", frage).lower()))
+    if woerter & NEU:
+        return "neu"
+    if woerter & ALT:
+        return "alt"
+    return None
+
+
+def dublette(a: dict, b: dict, schwelle: float) -> bool:
+    """a, b: {'datum', 'woerter' (Menge), 'werte' (Menge der Beträge/Kennungen)}."""
+    if a["datum"] != b["datum"] or a["werte"] != b["werte"]:
+        return False
+    return len(a["woerter"] & b["woerter"]) / max(1, len(a["woerter"] | b["woerter"])) >= schwelle
+
+
+def gruppieren(doks: list[str], info: dict[str, dict], schwelle: float) -> list[list[str]]:
+    """Fasst Dubletten zusammen; Reihenfolge der Gruppen und innerhalb bleibt die der Eingabe."""
+    gruppen: list[list[str]] = []
+    for d in doks:
+        for g in gruppen:
+            if any(dublette(info[d], info[x], schwelle) for x in g):
+                g.append(d)
+                break
+        else:
+            gruppen.append([d])
+    return gruppen
 
 
 def fts_anfrage(frage: str) -> str:
@@ -82,17 +123,53 @@ class Suche:
                 punkte[cid] = punkte.get(cid, 0) + 1 / (self.rrf_k + rang + 1)
         return sorted(punkte.items(), key=lambda kv: -kv[1])
 
+    def _info(self, doks: list[str]) -> dict[str, dict]:
+        frage = ",".join("?" * len(doks))
+        info = {d: {"datum": None, "woerter": set(), "werte": frozenset()} for d in doks}
+        for d, felder in self.con.execute(f"SELECT id, felder FROM dokumente WHERE id IN ({frage})", doks):
+            info[d]["datum"] = json.loads(felder or "{}").get("datum")
+        for d, text in self.con.execute(f"SELECT dok, text FROM chunks WHERE dok IN ({frage})", doks):
+            info[d]["woerter"] |= set(re.findall(r"\w+", text.lower()))
+        for d, werte in self.con.execute(f"SELECT id, werte FROM dok_werte WHERE id IN ({frage})", doks):
+            info[d]["werte"] = frozenset(str(w.get("wert")) for w in json.loads(werte or "[]")
+                                         if w.get("art") in ("betrag", "kennung"))
+        return info
+
     def suchen(self, frage: str, top: int | None = None) -> list[dict]:
         if not frage or not fts_anfrage(frage):
             raise LeereAnfrage("Leere Anfrage: bitte einen Suchbegriff angeben")
         top = top or self.c.get("top", 10)
+        bester: dict[str, tuple[int, float]] = {}  # Dokument -> bester Chunk, in Rangfolge
+        liste = self.hybrid(frage)
+        if liste:
+            ids = [cid for cid, _ in liste]
+            dok_von = dict(self.con.execute(f"SELECT id, dok FROM chunks WHERE id IN ({','.join('?' * len(ids))})",
+                                            ids))
+            for cid, wert in liste:
+                if cid in dok_von:
+                    bester.setdefault(dok_von[cid], (cid, wert))
+        doks = list(bester)[:max(top, self.c.get("zeit_kandidaten", 10)) * 3]
+        info = self._info(doks) if doks else {}
+        gruppen = gruppieren(doks, info, self.c.get("dubletten_aehnlich", 0.85))
+        richtung = zeitbezug(frage)
+        if richtung and gruppen:
+            n = self.c.get("zeit_kandidaten", 10)
+            grenze = bester[gruppen[0][0]][1] * self.c.get("zeit_anteil", 0.6)
+            vorn = [g for g in gruppen[:n] if bester[g[0]][1] >= grenze]
+            rest = [g for g in gruppen if g not in vorn]
+            mit = sorted((g for g in vorn if info[g[0]]["datum"]), key=lambda g: info[g[0]]["datum"],
+                         reverse=richtung == "neu")
+            gruppen = mit + [g for g in vorn if not info[g[0]]["datum"]] + rest
         erg = []
-        for cid, wert in self.hybrid(frage)[:top]:
+        for g in gruppen[:top]:
+            cid, wert = bester[g[0]]
             r = self.con.execute("SELECT c.id, c.dok, c.nr, c.quelle, c.seite_von, c.seite_bis, c.art, c.text, "
                                  "d.felder, d.md_pfad FROM chunks c JOIN dokumente d ON d.id=c.dok WHERE c.id=?",
                                  (cid,)).fetchone()
             if r:
-                erg.append({**dict(r), "wert": wert})
+                weitere = [dict(x) for x in self.con.execute(
+                    f"SELECT id, md_pfad FROM dokumente WHERE id IN ({','.join('?' * len(g[1:]))})", g[1:])]
+                erg.append({**dict(r), "wert": wert, "dubletten": weitere})
         return erg
 
 

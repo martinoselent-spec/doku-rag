@@ -59,6 +59,8 @@ def main():
             seite = f" S. {t['seite_von']}" if t["seite_von"] else ""
             print(f"{t['wert']:.4f}  {f.get('datum') or '–'}  {f.get('absender') or '–'}  {t['md_pfad']}{seite}")
             print("    " + t["text"][:200].replace("\n", " "))
+            if t["dubletten"]:
+                print(f"    + {len(t['dubletten'])} gleich abgelegt: " + ", ".join(x["md_pfad"] for x in t["dubletten"]))
     elif a.befehl == "okf":
         from .okf import pruefen
         probleme = pruefen(cfg.ablage)
