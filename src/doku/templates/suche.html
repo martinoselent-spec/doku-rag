@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block inhalt %}
 <form method="get" action="/suche" class="zeile"><input name="q" value="{{ q }}" size="60" placeholder="z. B. Kfz-Versicherung Beitrag 2024 oder eine Vertragsnummer" autofocus>
-<button class="primaer">Suchen</button><span class="muted">Hybridsuche: Bedeutung (Embeddings) und genaue Wörter (Volltext)</span></form>
+<button class="primaer">Suchen</button><span class="muted">Sucht nach Bedeutung und nach genauen Wörtern zugleich</span></form>
 {% if fehler %}<p><span class="tag grund">{{ fehler }}</span></p>{% endif %}
 {% if q and not treffer and not fehler %}<p class="muted">keine Treffer</p>{% endif %}
 {% if treffer %}<table><tr><th>Datum</th><th>Absender</th><th>Betreff</th><th>Fundstelle</th><th>Textstelle</th></tr>

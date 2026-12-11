@@ -26,7 +26,7 @@ from . import chunks as ch
 from . import db, llm, modul2, okf, werte
 from .schreiben import atomar, rel_link
 
-CHUNK_VERSION = 1
+CHUNK_VERSION = 2  # 2: Textbausteine (Vertraulichkeitshinweise) werden ausgelassen
 AKTEURE = "akteure"
 MAX_VERSUCHE = 3          # LLM-Versuche je Dokument über alle Läufe
 MAX_AUSFAELLE = 3         # so viele Verbindungsfehler in Folge brechen den Lauf ab

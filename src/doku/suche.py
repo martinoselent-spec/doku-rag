@@ -13,6 +13,7 @@ import unicodedata
 import numpy as np
 
 from . import llm
+from .chunks import ohne_bausteine
 
 STOPP = set("""der die das den dem des ein eine einer eines einem einen und oder aber ist sind war waren wird werden wurde
 wurden hat haben hatte mit von vom zu zum zur im in am an auf aus bei bis für fur über unter nach vor wie was wer wann wo
@@ -143,10 +144,14 @@ class Suche:
         liste = self.hybrid(frage)
         if liste:
             ids = [cid for cid, _ in liste]
-            dok_von = dict(self.con.execute(f"SELECT id, dok FROM chunks WHERE id IN ({','.join('?' * len(ids))})",
-                                            ids))
+            dok_von, baustein = {}, set()
+            for cid, dok, text in self.con.execute(
+                    f"SELECT id, dok, text FROM chunks WHERE id IN ({','.join('?' * len(ids))})", ids):
+                dok_von[cid] = dok
+                if not ohne_bausteine(text).strip():
+                    baustein.add(cid)  # nur Vertraulichkeitshinweis o. Ä. (Chunks vor CHUNK_VERSION 2)
             for cid, wert in liste:
-                if cid in dok_von:
+                if cid in dok_von and cid not in baustein:
                     bester.setdefault(dok_von[cid], (cid, wert))
         doks = list(bester)[:max(top, self.c.get("zeit_kandidaten", 10)) * 3]
         info = self._info(doks) if doks else {}
@@ -169,7 +174,8 @@ class Suche:
             if r:
                 weitere = [dict(x) for x in self.con.execute(
                     f"SELECT id, md_pfad FROM dokumente WHERE id IN ({','.join('?' * len(g[1:]))})", g[1:])]
-                erg.append({**dict(r), "wert": wert, "dubletten": weitere})
+                erg.append({**dict(r), "text": ohne_bausteine(r["text"]) or r["text"], "wert": wert,
+                            "dubletten": weitere})
         return erg
 
 
