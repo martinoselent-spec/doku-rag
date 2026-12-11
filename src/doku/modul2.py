@@ -122,7 +122,43 @@ def entscheiden(con, a, b, entscheidung):
     con.execute("DELETE FROM alias_entscheidungen WHERE a=? AND b=?", (a, b or ""))
     if entscheidung:
         con.execute("INSERT INTO alias_entscheidungen VALUES (?,?,?,?)", (a, b or "", entscheidung, db.jetzt()))
+    entscheidungen_bereinigen(con)
     con.commit()
+
+
+def entscheidungen_bereinigen(con) -> int:
+    """Widersprüche zwischen „allein“ (abtrennen) und „zusammen“ auflösen: die jüngere Entscheidung gilt.
+
+    Ist „allein“ jünger, verbindet ein älteres „zusammen“ die abgetrennte Schreibweise nicht mehr. Damit der Rest
+    der Gruppe zusammenbleibt, wird so ein Paar (k, x) auf eine andere Schreibweise der bisherigen Gruppe von k
+    umgehängt. Ist „zusammen“ jünger, fällt „allein“ weg. Gibt die Zahl geänderter Einträge zurück."""
+    allein = {r["a"]: r["zeit"] for r in con.execute(
+        "SELECT a, zeit FROM alias_entscheidungen WHERE entscheidung='allein'")}
+    if not allein:
+        return 0
+    gruppe = {}
+    for r in con.execute("SELECT schluessel FROM akteure"):
+        ks = json.loads(r["schluessel"])
+        for k in ks:
+            gruppe[k] = ks
+    n = 0
+    for r in con.execute("SELECT a, b, zeit FROM alias_entscheidungen WHERE entscheidung='zusammen'").fetchall():
+        for k, x in ((r["a"], r["b"]), (r["b"], r["a"])):
+            if k not in allein:
+                continue
+            if r["zeit"] > allein[k]:  # später wieder zusammengeführt
+                con.execute("DELETE FROM alias_entscheidungen WHERE a=? AND b='' AND entscheidung='allein'", (k,))
+                del allein[k]
+                n += 1
+                continue
+            con.execute("DELETE FROM alias_entscheidungen WHERE a=? AND b=?", (r["a"], r["b"]))
+            n += 1
+            rest = [y for y in gruppe.get(k, []) if y != k and y not in allein]
+            if rest and x != rest[0] and x not in allein:
+                p, q = sorted((rest[0], x))
+                con.execute("INSERT OR IGNORE INTO alias_entscheidungen VALUES (?,?,'zusammen',?)", (p, q, r["zeit"]))
+            break
+    return n
 
 
 def aliase_bilden(con, docs, iban_je_dok):
@@ -132,6 +168,7 @@ def aliase_bilden(con, docs, iban_je_dok):
         for rolle in ("absender", "empfaenger"):
             liste += [(rolle, n) for n in aliase.nennungen(d["felder"].get(rolle), d["typ"])]
         nenn[d["id"]] = liste
+    entscheidungen_bereinigen(con)  # auch für Entscheidungen, die vor diesem Fix gespeichert wurden
     ents = [tuple(r) for r in con.execute("SELECT a, b, entscheidung FROM alias_entscheidungen")]
     akteure, zuordnung, vorschlaege = aliase.bilden(nenn, ents, iban_je_dok)
     con.execute("DELETE FROM akteure")
