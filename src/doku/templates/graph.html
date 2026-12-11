@@ -7,9 +7,15 @@
 <label><input type="checkbox" name="sachen" value="1"> auch Verträge, Fristen, Forderungen</label>
 <span id="info" class="muted"></span>
 </form>
-<div style="display:flex;gap:12px;align-items:stretch">
-<div id="netz" style="flex:1;height:75vh;background:var(--panel);border:1px solid var(--border);border-radius:8px"></div>
-<aside id="panel" style="width:360px;max-height:75vh;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px">
+<style>
+#graphbox{display:flex;gap:12px;align-items:stretch}
+#netz{flex:1;min-width:0;height:75vh;background:var(--panel);border:1px solid var(--border);border-radius:8px}
+#panel{width:360px;flex:none;max-height:75vh;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px}
+@media (max-width:800px){ #graphbox{flex-direction:column}#netz{flex:none;width:100%;height:65vh}#panel{width:auto;max-height:none}}
+</style>
+<div id="graphbox">
+<div id="netz"></div>
+<aside id="panel">
 <p class="muted">Knoten oder Linie anklicken. Doppelklick auf einen Akteur zeigt nur dessen Beziehungen.<br>
 Grün: Organisation, Blau: Person, Grau: Vertrag/Frist/Forderung. Linienstärke: Anzahl der Belege.</p></aside>
 </div>
@@ -54,6 +60,8 @@ async function laden() {
     interaction: {hover: true, tooltipDelay: 150}};
   if (netz) netz.destroy();
   netz = new vis.Network(document.getElementById('netz'), daten, opt);
+  netz.on('stabilizationProgress', e => { info.dataset.t ??= info.textContent; info.textContent = `ordnet an … ${Math.round(100 * e.iterations / e.total)} %`; });
+  netz.once('stabilizationIterationsDone', () => { if (info.dataset.t) { info.textContent = info.dataset.t; delete info.dataset.t; } });
   netz.on('click', e => e.nodes.length ? zeigeKnoten(e.nodes[0]) : e.edges.length && zeigeKante(e.edges[0]));
   netz.on('doubleClick', e => { const k = knoten[e.nodes[0]]; if (k && k.akteur) { form.akteur.value = k.akteur; laden(); } });
 }
@@ -67,6 +75,7 @@ function zeigeKnoten(id) {
     return `<li>${x.from === id ? '' : esc(andere.label) + ' '}<b>${esc(RT[x.relation] || x.relation)}</b>${x.from === id ? ' ' + esc(andere.label) : ''} (${x.n})</li>`;
   }).join('') + '</ul>';
   panel.innerHTML = h;
+  zumPanel();
 }
 function zeigeKante(i) {
   const k = kanten[i];
@@ -75,7 +84,9 @@ function zeigeKante(i) {
   h += k.belege.map(b => `<p><a href="/dok/${esc(b.dok)}#beziehungen">${esc(b.datum || 'ohne Datum')} · ${esc(b.betreff)}</a><br>
     <span class="muted">„${esc(b.beleg)}“${b.seite ? ' (S. ' + b.seite + ')' : ''}</span></p>`).join('');
   panel.innerHTML = h;
+  zumPanel();
 }
+function zumPanel() { if (matchMedia('(max-width:800px)').matches) panel.scrollIntoView({behavior: 'smooth'}); }
 form.addEventListener('change', laden);
 laden();
 </script>
