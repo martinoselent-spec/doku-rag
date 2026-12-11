@@ -253,3 +253,20 @@ def test_korrigiertes_zukunftsdatum_kommt_nach_pruefen(umgebung):
     lauf(cfg, ohne_nas=True, log=lambda *_: None)
     dd = db.dok(con, d["id"])
     assert dd["felder"]["datum"] == "2099-01-01" and "datum" in dd["pruefen"] and dd["status"] == "pruefen"
+    # Weboberfläche: Zukunftsdatum speichern geht (Termin), falsches Format führt zurück mit Hinweis
+    from fastapi.testclient import TestClient
+    from doku import web
+    importlib.reload(web)
+    c = TestClient(web.app)
+    felder = {"absender": "A", "empfaenger": "B", "betreff": "C", "thema": dd["felder"]["thema"]}
+    r = c.post(f"/dok/{d['id']}/felder", data={**felder, "datum": "2027-01-12"}, follow_redirects=False)
+    assert r.status_code == 303 and "fehler" not in r.headers["location"]
+    assert "Datum in der Zukunft" in c.get(f"/dok/{d['id']}").text
+    r = c.post(f"/dok/{d['id']}/felder", data={**felder, "datum": "12.01.2026"}, follow_redirects=False)
+    assert r.headers["location"].endswith("?fehler=datum")
+    assert "JJJJ-MM-TT eingeben" in c.get(r.headers["location"]).text
+    c.post(f"/dok/{d['id']}/felder", data={**felder, "datum": "2026-01-12"})
+    assert db.dok(con, d["id"])["felder"]["datum"] == "2026-01-12"
+    c.post(f"/dok/{d['id']}/felder", data={**felder, "datum": "2027-01-12"})
+    c.post(f"/dok/{d['id']}/geprueft")  # „Geprüft“ gilt auch für ein Zukunftsdatum
+    assert db.dok(con, d["id"])["status"] == "fertig"

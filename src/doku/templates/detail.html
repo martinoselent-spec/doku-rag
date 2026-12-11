@@ -6,6 +6,7 @@
 <div>{% if ist_pdf %}<iframe src="/original/{{ d.id }}" style="width:100%;height:80vh;border:1px solid var(--border);border-radius:8px"></iframe>
 {% else %}<iframe src="/original/{{ d.id }}" style="width:100%;height:80vh;border:1px solid var(--border);border-radius:8px;background:var(--panel)"></iframe>{% endif %}</div>
 <div>
+{% if fehler %}<p><span class="tag grund">{{ fehler }}</span></p>{% endif %}
 <form method="post" action="/dok/{{ d.id }}/felder" style="display:grid;grid-template-columns:110px 1fr;gap:6px;align-items:center">
 {% for k,label in [('absender','Absender'),('empfaenger','Empfänger'),('datum','Datum (JJJJ-MM-TT)'),('betreff','Betreff')] %}
 <label>{{ label }}{% if k in d.pruefen %} ⚠{% endif %}</label><input name="{{ k }}" value="{{ korr.get(k) or d.felder.get(k) or '' }}">

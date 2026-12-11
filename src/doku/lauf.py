@@ -231,8 +231,7 @@ def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
 
     d.update(felder=f, pruefen=pruefen, fehler=",".join(fehler), typ=lesung["typ"], nas_url=nas_url)
     pfad = schreiben.dokument(cfg, d, lesung, alter_pfad)
-    zukunft = (f.get("datum") or "") > date.today().isoformat()  # auch bei geprüften Dokumenten sicher falsch
-    status = "fertig" if not zukunft and (d.get("verified_at") or (not pruefen and not fehler)) else "pruefen"
+    status = "fertig" if d.get("verified_at") or (not pruefen and not fehler) else "pruefen"
     md_pfad = str(pfad.relative_to(cfg.ablage))
     _speichern(con, d, lesung["typ"], status, fehler, pruefen, f, md_pfad)
     if ereignisse is not None and alt_thema and alt_thema != f["thema"]:
