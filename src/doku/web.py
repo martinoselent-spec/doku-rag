@@ -25,7 +25,8 @@ GRUENDE = {
     "betreff": "Betreff fehlt", "thema": "Unsortiert", "unsupported": "Dateityp nicht unterstützt",
     "empty": "Datei leer", "corrupt": "nicht lesbar", "encrypted": "verschlüsselt",
     "no_text": "kein Text (auch nach OCR)", "ocr_low": "OCR unsicher", "truncated": "PDF abgeschnitten",
-    "attachment_failed": "Anhang gescheitert", "too_large": "zu groß", "fields_missing": None,
+    "attachment_failed": "Anhang gescheitert",
+    "attachment_missing": "Anhang fehlt in der Mail-Datei", "too_large": "zu groß", "fields_missing": None,
 }
 
 
@@ -363,3 +364,18 @@ def suche_seite(request: Request, q: str = ""):
             t["felder"] = json.loads(t["felder"] or "{}")
     return vorlagen.TemplateResponse(request, "suche.html", {"reiter": "suche", "q": q, "treffer": treffer,
                                                               "fehler": fehler})
+
+
+# ---------- Graph der Beziehungen ----------
+
+@app.get("/graph")
+def graph_seite(request: Request):
+    from . import graph
+    return vorlagen.TemplateResponse(request, "graph.html", {"reiter": "graph", **graph.filterwerte(_con()),
+                                                              "relation_text": RELATION_TEXT})
+
+
+@app.get("/graph/daten")
+def graph_daten(akteur: str = "", thema: str = "", jahr: str = "", relation: str = "", sachen: str = ""):
+    from . import graph
+    return graph.daten(_con(), akteur, thema, jahr, relation, {"1": True, "0": False}.get(sachen))

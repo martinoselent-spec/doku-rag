@@ -1,4 +1,5 @@
-"""E-Mails (.eml) zerlegen: Kopf, Text, PDF-Anhänge (inkl. OCR), weitergeleitete Mails."""
+"""E-Mails (.eml) zerlegen: Kopf, Text, Anhänge (PDF und Bilder mit OCR, Office, HTML, Text),
+weitergeleitete Mails."""
 
 import email
 import hashlib
@@ -8,7 +9,13 @@ import re
 
 import html2text
 
+import pymupdf
+
 from . import pdf
+
+BILD = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".gif", ".bmp", ".webp"}
+OFFICE = {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub"}
+TEXT = {".txt", ".csv", ".md", ".ics", ".vcf", ".xml", ".json"}
 
 
 def _html_zu_text(html: str) -> str:
@@ -93,26 +100,62 @@ def lesen(daten: bytes, cfg, ebene=0, ocr_erzwingen=False) -> dict:
                     anh["mail"] = innen
                     if innen["fehler"]:
                         anh["status"] = "fehler"
-            elif ctype == "application/pdf" or name.lower().endswith(".pdf"):
-                roh = teil.get_payload(decode=True) or b""
-                anh["sha256"] = _sha(roh)
-                p = pdf.lesen(roh, cfg, ocr_erzwingen=ocr_erzwingen)
-                anh["seiten"] = p["seiten"]
-                anh["fehler"] = p["fehler"]
-                if set(p["fehler"]) & {"empty", "corrupt", "encrypted", "no_text"}:
-                    anh["status"] = "fehler"
-                elif "ocr_low" in p["fehler"] and "ocr_low" not in erg["fehler"]:
-                    erg["fehler"].append("ocr_low")
             else:
                 roh = teil.get_payload(decode=True) or b""
                 anh["sha256"] = _sha(roh)
-                anh["status"] = "nur_aufgefuehrt"
+                _anhang_lesen(anh, roh, name, ctype, cfg, ocr_erzwingen, erg)
         except Exception:
             anh["status"] = "fehler"
         if anh["status"] == "fehler" and "attachment_failed" not in erg["fehler"]:
             erg["fehler"].append("attachment_failed")
+        if anh["status"] == "fehlt" and "attachment_missing" not in erg["fehler"]:
+            erg["fehler"].append("attachment_missing")
         erg["anhaenge"].append(anh)
     return erg
+
+
+def _endung(name: str) -> str:
+    return ("." + name.rsplit(".", 1)[1].lower()) if "." in name else ""
+
+
+def _anhang_lesen(anh, roh, name, ctype, cfg, ocr_erzwingen, erg):
+    """Text eines Anhangs nach anh["seiten"]. Status: ok | fehler | fehlt (0 Byte in der .eml) | nur_aufgefuehrt."""
+    endung = _endung(name)
+    ist_pdf = ctype == "application/pdf" or endung == ".pdf"
+    ist_bild = ctype.startswith("image/") or endung in BILD
+    if not roh:
+        # Mail wurde ohne Anhangsinhalt exportiert: nichts zu lesen, bessere Fassung in „Prüfen“ hochladen
+        anh["status"] = "fehlt" if (ist_pdf or ist_bild or endung in OFFICE) else "nur_aufgefuehrt"
+        return
+    if ist_bild and not ist_pdf:
+        # Bild in eine PDF-Seite ohne Textebene wandeln, dann liest pdf.lesen es per OCR
+        bild = pymupdf.open(stream=roh, filetype=(endung or ".jpg").lstrip("."))
+        roh_pdf, ist_pdf = bild.convert_to_pdf(), True
+    else:
+        roh_pdf = roh
+    if ist_pdf:
+        p = pdf.lesen(roh_pdf, cfg, ocr_erzwingen=ocr_erzwingen)
+        anh["seiten"], anh["fehler"] = p["seiten"], p["fehler"]
+        if set(p["fehler"]) & {"empty", "corrupt", "encrypted", "no_text"}:
+            anh["status"] = "fehler"
+        elif "ocr_low" in p["fehler"] and "ocr_low" not in erg["fehler"]:
+            erg["fehler"].append("ocr_low")
+        return
+    if endung in OFFICE:
+        doc = pymupdf.open(stream=roh, filetype=endung.lstrip("."))
+        anh["seiten"] = [{"text": s.get_text("text", sort=True).strip(), "qualitaet": "text", "konfidenz": None}
+                         for s in doc]
+    elif ctype == "text/html" or endung in (".html", ".htm"):
+        anh["seiten"] = [{"text": _html_zu_text(roh.decode("utf-8", "replace")), "qualitaet": "text",
+                          "konfidenz": None}]
+    elif ctype.startswith("text/") or endung in TEXT:
+        anh["seiten"] = [{"text": roh.decode("utf-8", "replace").strip(), "qualitaet": "text", "konfidenz": None}]
+    else:
+        anh["status"] = "nur_aufgefuehrt"  # z. B. zip, pkpass
+        return
+    for s in anh["seiten"]:
+        if len(s["text"]) < 10:
+            s["qualitaet"] = "leer"
 
 
 def ersetzen(erg: dict, ersatz: dict, cfg):
@@ -127,9 +170,11 @@ def ersetzen(erg: dict, ersatz: dict, cfg):
         anh.update(seiten=r["seiten"], fehler=r["fehler"], status="nachbearbeitet",
                    ersatz=p.name, ersatz_sha256=_sha(roh))
         anh.pop("mail", None)
-    erg["fehler"] = [f for f in erg["fehler"] if f != "attachment_failed"]
+    erg["fehler"] = [f for f in erg["fehler"] if f not in ("attachment_failed", "attachment_missing")]
     if any(a["status"] == "fehler" for a in erg["anhaenge"]):
         erg["fehler"].append("attachment_failed")
+    if any(a["status"] == "fehlt" for a in erg["anhaenge"]):
+        erg["fehler"].append("attachment_missing")
 
 
 def _sha(b: bytes) -> str:

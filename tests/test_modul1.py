@@ -44,7 +44,7 @@ def _mail(betreff, anhang: bytes | None = None, werbung=False) -> bytes:
     m["To"] = "max@example.org"
     m["Subject"] = betreff
     m["Date"] = "Sat, 02 May 2026 08:14:00 +0200"
-    m["Message-ID"] = "<abc123@huk.example>"
+    m["Message-ID"] = f"<{abs(hash(betreff))}@huk.example>"
     if werbung:
         m["List-Unsubscribe"] = "<mailto:weg@example.org>"
     m.set_content("Guten Tag,\nanbei Ihre Beitragsrechnung zum Versicherungsschein.\n")
@@ -177,3 +177,47 @@ def test_betreff_regeln():
     text = "Firma\nNachzahlung für 2025\nKundennummer: 4711\nSehr geehrter Herr Muster,\nText"
     assert brief_felder(text, "x.pdf")[0]["betreff"] == "Nachzahlung für 2025"
     assert brief_felder("Firma\n14.03.2026\nIhre Rechnung Nr. 815\nText", "x.pdf")[0]["betreff"] == "Ihre Rechnung Nr. 815"
+
+
+def test_mail_anhaenge_bild_office_leer(tmp_path, monkeypatch):
+    from doku import mail
+    monkeypatch.setenv("DOKU_HOME", str(tmp_path))
+    cfg = config.laden()
+    m = email.message.EmailMessage()
+    m["From"], m["To"], m["Subject"] = "a@example.org", "b@example.org", "Anhänge"
+    m["Date"], m["Message-ID"] = "Sat, 02 May 2026 08:14:00 +0200", "<x1@example.org>"
+    m.set_content("Text")
+    scan = pymupdf.open(stream=_pdf(BRIEF, als_bild=True))[0].get_pixmap(dpi=150).tobytes("png")
+    m.add_attachment(scan, maintype="image", subtype="png", filename="scan.png")
+    m.add_attachment(b"<p>Hallo <b>Welt</b> aus HTML</p>", maintype="text", subtype="html", filename="info.html")
+    m.add_attachment(b"", maintype="application", subtype="pdf", filename="leer.pdf")
+    m.add_attachment(b"PK\x03\x04", maintype="application", subtype="zip", filename="x.zip")
+    erg = mail.lesen(m.as_bytes(), cfg)
+    status = {a["name"]: a["status"] for a in erg["anhaenge"]}
+    assert status == {"scan.png": "ok", "info.html": "ok", "leer.pdf": "fehlt", "x.zip": "nur_aufgefuehrt"}
+    bild = erg["anhaenge"][0]["seiten"][0]
+    assert bild["qualitaet"] == "ocr" and "Einkommensteuerbescheid" in bild["text"]
+    assert "Welt" in erg["anhaenge"][1]["seiten"][0]["text"]
+    assert "attachment_missing" in erg["fehler"] and "attachment_failed" not in erg["fehler"]
+
+
+def test_neu_exportierte_mail_ersetzt_alte(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    alt_id = _status(con)["kaputt-anhang.eml"]["id"]
+    db.korrektur_setzen(con, alt_id, "thema", "Finanzen")
+    # dieselbe Mail (gleiche Message-ID) noch einmal, jetzt mit lesbarem Anhang
+    neu = _mail("Rechnung mit kaputtem Anhang", _pdf("Rechnung 2026\nBetrag 12,00 EUR"))
+    p = cfg.originale / "Inbox" / "neu-export.eml"
+    p.write_bytes(neu)
+    con.execute("INSERT INTO dateien VALUES (?,?,?,?,0)", ("Inbox/neu-export.eml", len(neu), "2026-12-02T00:00:00", sha256(p)))
+    con.commit()
+    z = lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    assert z["ersetzt"] >= 1
+    s = _status(con)
+    assert s["kaputt-anhang.eml"]["status"] == "ersetzt" and s["kaputt-anhang.eml"]["md_pfad"] is None
+    behalten = s["neu-export.eml"]
+    assert "Inbox/kaputt-anhang.eml" in json.loads(behalten["dubletten"])
+    assert json.loads(behalten["felder"])["thema"] == "Finanzen"  # Korrektur ist mitgewandert
+    assert "attachment" not in (behalten["fehler"] or "")
+    assert okf.pruefen(cfg.ablage) == []
