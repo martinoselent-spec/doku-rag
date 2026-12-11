@@ -214,7 +214,8 @@ def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
             f[k] = korr[k]
             if k in pruefen:
                 pruefen.remove(k)
-    if f.get("datum") and f["datum"] > date.today().isoformat() and "datum" not in pruefen:
+    if f.get("datum") and f["datum"] > date.today().isoformat() and "datum" not in pruefen \
+            and not (korr.get("datum") and korr.get("datum_zukunft_ok")):
         # Datum in der Zukunft: Lesefehler, falsch gestellte Uhr beim Absender einer Mail oder Tippfehler
         # bei einer Korrektur. Bleibt stehen, kommt aber nach „Prüfen“.
         pruefen.append("datum")

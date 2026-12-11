@@ -169,6 +169,9 @@ def felder_speichern(doc_id: str, absender: str = Form(""), empfaenger: str = Fo
     except ValueError:
         return RedirectResponse(f"/dok/{doc_id}?fehler=datum", 303)
     con = _con()
+    # Ein von dir gespeichertes Zukunftsdatum (z. B. Termin) gilt als bestätigt und kommt nicht wieder nach „Prüfen“
+    db.korrektur_setzen(con, doc_id, "datum_zukunft_ok",
+                        "1" if datum and datum > date.today().isoformat() else "")
     for k, v in (("absender", absender), ("empfaenger", empfaenger), ("datum", datum),
                  ("betreff", betreff), ("thema", thema)):
         db.korrektur_setzen(con, doc_id, k, v.strip())

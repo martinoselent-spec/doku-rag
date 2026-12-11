@@ -261,12 +261,12 @@ def test_korrigiertes_zukunftsdatum_kommt_nach_pruefen(umgebung):
     felder = {"absender": "A", "empfaenger": "B", "betreff": "C", "thema": dd["felder"]["thema"]}
     r = c.post(f"/dok/{d['id']}/felder", data={**felder, "datum": "2027-01-12"}, follow_redirects=False)
     assert r.status_code == 303 and "fehler" not in r.headers["location"]
-    assert "Datum in der Zukunft" in c.get(f"/dok/{d['id']}").text
+    dd = db.dok(con, d["id"])  # von Hand gespeichertes Zukunftsdatum gilt als bestätigt
+    assert dd["felder"]["datum"] == "2027-01-12" and "datum" not in dd["pruefen"]
     r = c.post(f"/dok/{d['id']}/felder", data={**felder, "datum": "12.01.2026"}, follow_redirects=False)
     assert r.headers["location"].endswith("?fehler=datum")
     assert "JJJJ-MM-TT eingeben" in c.get(r.headers["location"]).text
     c.post(f"/dok/{d['id']}/felder", data={**felder, "datum": "2026-01-12"})
     assert db.dok(con, d["id"])["felder"]["datum"] == "2026-01-12"
-    c.post(f"/dok/{d['id']}/felder", data={**felder, "datum": "2027-01-12"})
-    c.post(f"/dok/{d['id']}/geprueft")  # „Geprüft“ gilt auch für ein Zukunftsdatum
+    c.post(f"/dok/{d['id']}/geprueft")
     assert db.dok(con, d["id"])["status"] == "fertig"
