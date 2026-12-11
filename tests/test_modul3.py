@@ -246,3 +246,41 @@ def test_graph(umgebung):
     c = TestClient(web.app)
     assert "vis-network" in c.get("/graph").text
     assert c.get("/graph/daten", params={"sachen": "1"}).json()["beziehungen"] == 2
+
+
+def test_suche_absender(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    con = modul3.verbinden(cfg.db_pfad)
+    s = Suche(cfg, con)
+
+    def absender(treffer):
+        return [json.loads(t["felder"]).get("absender") or "" for t in treffer]
+    # Absender aus der Frage erkannt (über die Akteure aus Modul 2), dessen Dokumente zuerst
+    t = s.suchen("neuestes Schreiben der HUK")
+    assert s.absender == ["huk.example"] and "huk" in absender(t)[0]
+    daten = [json.loads(x["felder"]).get("datum") for x in t if "huk" in (json.loads(x["felder"]).get("absender") or "")]
+    assert daten == sorted(daten, reverse=True)
+    t = s.suchen("Bescheid vom Finanzamt Musterstadt")
+    assert s.absender == ["Finanzamt Musterstadt"] and absender(t)[0] == "Finanzamt Musterstadt"
+    # Empfänger und allgemeine Wörter erkennen keinen Absender
+    s.suchen("Schreiben an Max Muster")
+    assert s.absender == []
+    s.suchen("Versicherung Beitrag")
+    assert s.absender == []
+    # Feld „Absender“: Vorrang vor der Frage; andere Dokumente folgen danach
+    t = s.suchen("Einkommensteuerbescheid Aktenzeichen", absender="huk")
+    assert "huk" in absender(t)[0] and "Finanzamt Musterstadt" in absender(t)
+
+
+def test_web_suche_absender(umgebung):
+    cfg, _ = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    import importlib
+
+    from fastapi.testclient import TestClient
+
+    from doku import web
+    importlib.reload(web)
+    r = TestClient(web.app).get("/suche", params={"q": "letzte Rechnung der HUK"})
+    assert "Zuerst Dokumente von: huk.example (aus der Frage erkannt)" in r.text

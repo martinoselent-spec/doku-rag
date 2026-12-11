@@ -206,7 +206,7 @@ def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
     else:
         erste = lesung["seiten"][0]["text"] if lesung["seiten"] else ""
         f, pruefen = felder.brief_felder(erste, PurePosixPath(d["nas_pfad"]).name,
-                                        cfg.daten.get("eigene_namen", []))
+                                        cfg.daten.get("eigene_namen", []), _stand(cfg, con, d))
         voll = "\n".join(s["text"] for s in lesung["seiten"])
 
     for k in ("absender", "empfaenger", "datum", "betreff"):
@@ -214,6 +214,10 @@ def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
             f[k] = korr[k]
             if k in pruefen:
                 pruefen.remove(k)
+    if f.get("datum") and f["datum"] > date.today().isoformat() and "datum" not in pruefen:
+        # Datum in der Zukunft: Lesefehler, falsch gestellte Uhr beim Absender einer Mail oder Tippfehler
+        # bei einer Korrektur. Bleibt stehen, kommt aber nach „Prüfen“.
+        pruefen.append("datum")
     f["thema"] = korr.get("thema") or felder.thema(cfg.themen, f.get("absender"),
                                                    (f.get("betreff") or "") + "\n" + voll, f.get("betreff"))
     if f.get("datum"):
@@ -227,13 +231,25 @@ def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
 
     d.update(felder=f, pruefen=pruefen, fehler=",".join(fehler), typ=lesung["typ"], nas_url=nas_url)
     pfad = schreiben.dokument(cfg, d, lesung, alter_pfad)
-    status = "fertig" if d.get("verified_at") or (not pruefen and not fehler) else "pruefen"
+    zukunft = (f.get("datum") or "") > date.today().isoformat()  # auch bei geprüften Dokumenten sicher falsch
+    status = "fertig" if not zukunft and (d.get("verified_at") or (not pruefen and not fehler)) else "pruefen"
     md_pfad = str(pfad.relative_to(cfg.ablage))
     _speichern(con, d, lesung["typ"], status, fehler, pruefen, f, md_pfad)
     if ereignisse is not None and alt_thema and alt_thema != f["thema"]:
         titel = (f.get("betreff") or PurePosixPath(d["nas_pfad"]).stem).replace("]", ")")
         ereignisse.append(f"**Thema geändert**: [{titel}]({quote(md_pfad)}) von {alt_thema} nach {f['thema']}.")
     return status
+
+
+def _stand(cfg, con, d) -> date | None:
+    """Änderungszeit des Originals (auf dem NAS, sonst der Spiegelkopie): obere Grenze für das Datum eines Briefs."""
+    r = con.execute("SELECT mtime FROM dateien WHERE nas_pfad=?", (d["nas_pfad"],)).fetchone()
+    try:
+        if r and r["mtime"]:
+            return date.fromisoformat(r["mtime"][:10])
+        return date.fromtimestamp((cfg.originale / d["nas_pfad"]).stat().st_mtime)
+    except (OSError, ValueError):
+        return None
 
 
 def _speichern(con, d, typ, status, fehler, pruefen, f, md_pfad):
@@ -304,7 +320,8 @@ def indizes_neu(cfg, con):
     schreiben.indizes(cfg, docs)
 
 
-def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -> dict:
+def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print, phasen=("chunks", "beziehungen")) -> dict:
+    """phasen: welche Teile von Modul 3a laufen (leer = Modul 3a ganz auslassen)."""
     con = db.verbinden(cfg.db_pfad)
     start = db.jetzt()
     zahlen = {"neu": 0, "verarbeitet": 0, "fertig": 0, "pruefen": 0, "ignoriert": 0, "fehler": 0}
@@ -353,10 +370,12 @@ def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -
         (cfg.arbeit / "fehler.log").open("a").write(f"{db.jetzt()} Modul 2\n{traceback.format_exc()}\n")
 
     try:  # Modul 3a: Chunks, Embeddings, Beziehungen; läuft schon einer, wird er hier übersprungen
-        m3 = modul3.lauf(cfg, log=log)
+        if not phasen:
+            raise BlockingIOError
+        m3 = modul3.lauf(cfg, phasen=phasen, log=log)
         zahlen.update({f"m3_{k}": v for k, v in m3.items() if not k.startswith("chunks_") or k == "chunks_neu"})
     except BlockingIOError:
-        log("  Modul 3 läuft schon, hier übersprungen")
+        log("  Modul 3 läuft schon, hier übersprungen" if phasen else "  Modul 3 ausgelassen")
     except Exception:
         zahlen["m3_fehler"] = 1
         log("  FEHLER    Modul 3, Einzelheiten in arbeit/fehler.log")

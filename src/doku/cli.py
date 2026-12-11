@@ -15,6 +15,8 @@ def main():
     l.add_argument("--muster", help="nur Dateien, deren Pfad auf dieses Muster passt, z. B. '*.eml'")
     l.add_argument("--limit", type=int, help="höchstens so viele Dateien spiegeln (Probelauf)")
     l.add_argument("--ohne-nas", action="store_true", help="nicht spiegeln, nur Vorhandenes verarbeiten")
+    l.add_argument("--index", choices=["alles", "chunks", "nein"], default="alles",
+                   help="Modul 3a: alles (Standard), nur Chunks/Embeddings ohne LLM, oder gar nicht")
     sub.add_parser("werte", help="nur Modul 2: Normalisierung und Aliase")
     i = sub.add_parser("index", help="nur Modul 3a: Chunks, Embeddings, Beziehungen mit Beleg")
     i.add_argument("--limit", type=int, help="nur die ersten N Dokumente (feste Stichprobe)")
@@ -22,6 +24,7 @@ def main():
     s = sub.add_parser("suche", help="Hybridsuche (Vektor + Volltext) über die Chunks")
     s.add_argument("frage")
     s.add_argument("--top", type=int)
+    s.add_argument("--absender", help="nur/zuerst Dokumente dieses Absenders (sonst aus der Frage erkannt)")
     sub.add_parser("okf", help="Ablage mit dem OKF-Prüfer prüfen")
     w = sub.add_parser("web", help="Weboberfläche starten")
     w.add_argument("--port", type=int)
@@ -31,7 +34,8 @@ def main():
     if a.befehl == "lauf":
         from .lauf import lauf
         try:
-            lauf(cfg, a.ordner, a.muster, a.limit, a.ohne_nas)
+            lauf(cfg, a.ordner, a.muster, a.limit, a.ohne_nas,
+                 phasen={"alles": ("chunks", "beziehungen"), "chunks": ("chunks",), "nein": ()}[a.index])
         except nas.NasFehler as e:
             print(f"NAS nicht erreichbar, Lauf abgebrochen: {e}", file=sys.stderr)
             sys.exit(2)
@@ -54,7 +58,11 @@ def main():
         from .modul3 import verbinden
         from .suche import Suche
         con = verbinden(cfg.db_pfad)
-        for t in Suche(cfg, con).suchen(a.frage, a.top):
+        suche = Suche(cfg, con)
+        treffer = suche.suchen(a.frage, a.top, a.absender)
+        if suche.absender:
+            print("Absender: " + ", ".join(suche.absender))
+        for t in treffer:
             f = json.loads(t["felder"] or "{}")
             seite = f" S. {t['seite_von']}" if t["seite_von"] else ""
             print(f"{t['wert']:.4f}  {f.get('datum') or '–'}  {f.get('absender') or '–'}  {t['md_pfad']}{seite}")

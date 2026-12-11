@@ -153,6 +153,12 @@ def _neu(con, *doc_ids):
 @app.post("/dok/{doc_id}/felder")
 def felder_speichern(doc_id: str, absender: str = Form(""), empfaenger: str = Form(""),
                      datum: str = Form(""), betreff: str = Form(""), thema: str = Form("")):
+    from datetime import date
+    try:
+        if datum.strip() and date.fromisoformat(datum.strip()) > date.today():
+            raise HTTPException(400, "Das Datum liegt in der Zukunft.")
+    except ValueError:
+        raise HTTPException(400, "Datum bitte als JJJJ-MM-TT angeben.")
     con = _con()
     for k, v in (("absender", absender), ("empfaenger", empfaenger), ("datum", datum),
                  ("betreff", betreff), ("thema", thema)):
@@ -350,12 +356,14 @@ def beziehung_entscheiden(doc_id: str, schluessel: str = Form(...), entscheidung
 
 
 @app.get("/suche")
-def suche_seite(request: Request, q: str = ""):
+def suche_seite(request: Request, q: str = "", absender: str = ""):
     from .suche import LeereAnfrage, Suche
-    treffer, fehler = [], ""
+    treffer, fehler, erkannt = [], "", []
     if q.strip():
         try:
-            treffer = Suche(cfg, _con()).suchen(q)
+            suche = Suche(cfg, _con())
+            treffer = suche.suchen(q, absender=absender)
+            erkannt = suche.absender
         except LeereAnfrage as e:
             fehler = str(e)
         except Exception as e:  # Embedding-Server weg o. Ä.
@@ -363,7 +371,8 @@ def suche_seite(request: Request, q: str = ""):
         for t in treffer:
             t["felder"] = json.loads(t["felder"] or "{}")
     return vorlagen.TemplateResponse(request, "suche.html", {"reiter": "suche", "q": q, "treffer": treffer,
-                                                              "fehler": fehler})
+                                                              "fehler": fehler, "absender": absender,
+                                                              "erkannt": erkannt})
 
 
 # ---------- Graph der Beziehungen ----------
