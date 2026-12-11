@@ -243,3 +243,13 @@ def test_datum_nie_in_der_zukunft():
     assert f["datum"] == "2026-10-05" and "datum" in pruefen
     f, pruefen = brief_felder("Firma\nKiel, den 05.10.2026", "x.pdf", stand=date(2026, 10, 7))
     assert f["datum"] == "2026-10-05" and "datum" not in pruefen
+
+
+def test_korrigiertes_zukunftsdatum_kommt_nach_pruefen(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    d = con.execute("SELECT id FROM dokumente WHERE status='fertig' OR status='pruefen' LIMIT 1").fetchone()
+    db.korrektur_setzen(con, d["id"], "datum", "2099-01-01")
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    dd = db.dok(con, d["id"])
+    assert dd["felder"]["datum"] == "2099-01-01" and "datum" in dd["pruefen"] and dd["status"] == "pruefen"

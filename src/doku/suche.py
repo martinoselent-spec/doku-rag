@@ -14,6 +14,7 @@ geordnet. Dokumente anderer Absender folgen danach, gehen also nicht verloren.""
 import json
 import re
 import unicodedata
+from datetime import date
 
 import numpy as np
 
@@ -267,11 +268,22 @@ class Suche:
             for cid, wert in liste:
                 if cid in dok_von:
                     bester.setdefault(dok_von[cid], (cid, wert))
+        richtung = zeitbezug(frage)
+        if abs_doks and richtung and not self._inhalt(frage, abs_woerter):
+            # „neuestes Schreiben der HUK“: alle Dokumente des Absenders kommen in Frage, nicht nur die Treffer
+            fehlt = [d for d in abs_doks if d not in bester]
+            if fehlt:
+                for d, cid in self.con.execute(f"SELECT dok, min(id) FROM chunks WHERE dok IN "
+                                               f"({','.join('?' * len(fehlt))}) GROUP BY dok", fehlt):
+                    bester[d] = (cid, 0.0)
         n_abs = sum(1 for d in bester if d in abs_doks)
         doks = list(bester)[:max(top, self.c.get("zeit_kandidaten", 10)) * 3 + n_abs]
         info = self._info(doks) if doks else {}
         gruppen = gruppieren(doks, info, self.c.get("dubletten_aehnlich", 0.85))
-        richtung = zeitbezug(frage)
+        heute = date.today().isoformat()
+        for i in info.values():  # ein Datum in der Zukunft ist ein Lesefehler: zählt beim Ordnen nicht
+            if i["datum"] and i["datum"] > heute:
+                i["datum"] = None
         if richtung and gruppen:
             n = self.c.get("zeit_kandidaten", 10)
             grenze = bester[gruppen[0][0]][1] * self.c.get("zeit_anteil", 0.6)

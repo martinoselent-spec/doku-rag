@@ -209,13 +209,15 @@ def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
                                         cfg.daten.get("eigene_namen", []), _stand(cfg, con, d))
         voll = "\n".join(s["text"] for s in lesung["seiten"])
 
-    if f.get("datum") and f["datum"] > date.today().isoformat() and "datum" not in pruefen:
-        pruefen.append("datum")  # Datum in der Zukunft (z. B. falsch gestellte Uhr beim Absender einer Mail)
     for k in ("absender", "empfaenger", "datum", "betreff"):
         if korr.get(k):
             f[k] = korr[k]
             if k in pruefen:
                 pruefen.remove(k)
+    if f.get("datum") and f["datum"] > date.today().isoformat() and "datum" not in pruefen:
+        # Datum in der Zukunft: Lesefehler, falsch gestellte Uhr beim Absender einer Mail oder Tippfehler
+        # bei einer Korrektur. Bleibt stehen, kommt aber nach „Prüfen“.
+        pruefen.append("datum")
     f["thema"] = korr.get("thema") or felder.thema(cfg.themen, f.get("absender"),
                                                    (f.get("betreff") or "") + "\n" + voll, f.get("betreff"))
     if f.get("datum"):
@@ -229,7 +231,8 @@ def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
 
     d.update(felder=f, pruefen=pruefen, fehler=",".join(fehler), typ=lesung["typ"], nas_url=nas_url)
     pfad = schreiben.dokument(cfg, d, lesung, alter_pfad)
-    status = "fertig" if d.get("verified_at") or (not pruefen and not fehler) else "pruefen"
+    zukunft = (f.get("datum") or "") > date.today().isoformat()  # auch bei geprüften Dokumenten sicher falsch
+    status = "fertig" if not zukunft and (d.get("verified_at") or (not pruefen and not fehler)) else "pruefen"
     md_pfad = str(pfad.relative_to(cfg.ablage))
     _speichern(con, d, lesung["typ"], status, fehler, pruefen, f, md_pfad)
     if ereignisse is not None and alt_thema and alt_thema != f["thema"]:

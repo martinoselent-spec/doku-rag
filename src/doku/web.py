@@ -153,6 +153,12 @@ def _neu(con, *doc_ids):
 @app.post("/dok/{doc_id}/felder")
 def felder_speichern(doc_id: str, absender: str = Form(""), empfaenger: str = Form(""),
                      datum: str = Form(""), betreff: str = Form(""), thema: str = Form("")):
+    from datetime import date
+    try:
+        if datum.strip() and date.fromisoformat(datum.strip()) > date.today():
+            raise HTTPException(400, "Das Datum liegt in der Zukunft.")
+    except ValueError:
+        raise HTTPException(400, "Datum bitte als JJJJ-MM-TT angeben.")
     con = _con()
     for k, v in (("absender", absender), ("empfaenger", empfaenger), ("datum", datum),
                  ("betreff", betreff), ("thema", thema)):
