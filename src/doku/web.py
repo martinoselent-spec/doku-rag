@@ -364,3 +364,18 @@ def suche_seite(request: Request, q: str = ""):
             t["felder"] = json.loads(t["felder"] or "{}")
     return vorlagen.TemplateResponse(request, "suche.html", {"reiter": "suche", "q": q, "treffer": treffer,
                                                               "fehler": fehler})
+
+
+# ---------- Graph der Beziehungen ----------
+
+@app.get("/graph")
+def graph_seite(request: Request):
+    from . import graph
+    return vorlagen.TemplateResponse(request, "graph.html", {"reiter": "graph", **graph.filterwerte(_con()),
+                                                              "relation_text": RELATION_TEXT})
+
+
+@app.get("/graph/daten")
+def graph_daten(akteur: str = "", thema: str = "", jahr: str = "", relation: str = "", sachen: str = ""):
+    from . import graph
+    return graph.daten(_con(), akteur, thema, jahr, relation, {"1": True, "0": False}.get(sachen))
