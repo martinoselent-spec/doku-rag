@@ -46,6 +46,10 @@ def _gruende(d, werte=(), m3=()):
     if d["status"] != "pruefen":
         codes = []
     g = [GRUENDE.get(c, c) for c in dict.fromkeys(codes) if GRUENDE.get(c, c)]
+    datum = (d.get("felder") or {}).get("datum")
+    if datum and "Datum fehlt" in g:  # Datum da, aber unsicher oder in der Zukunft
+        from datetime import date
+        g[g.index("Datum fehlt")] = "Datum in der Zukunft" if datum > date.today().isoformat() else "Datum unsicher"
     d["module"] = ["1"] if g else []
     unklar = {}
     for w in werte:
@@ -105,7 +109,7 @@ def pruefen(request: Request):
 
 
 @app.get("/dok/{doc_id}")
-def detail(request: Request, doc_id: str):
+def detail(request: Request, doc_id: str, fehler: str = ""):
     con = _con()
     d = db.dok(con, doc_id)
     if not d:
@@ -122,7 +126,8 @@ def detail(request: Request, doc_id: str):
     if d["typ"] == "mail" and cache.exists():
         anhaenge = json.loads(cache.read_text(encoding="utf-8")).get("anhaenge", [])
     return vorlagen.TemplateResponse(request, "detail.html", {
-        "reiter": "pruefen", "d": d, "md": md, "korr": db.korrekturen(con, doc_id), "anhaenge": anhaenge,
+        "reiter": "pruefen", "d": d, "md": md, "fehler": "Datum bitte als JJJJ-MM-TT eingeben, z. B. 2026-11-20"
+        if fehler == "datum" else "", "korr": db.korrekturen(con, doc_id), "anhaenge": anhaenge,
         "werte": werte, "akteure": [dict(r) for r in con.execute(
             "SELECT k.rolle, a.id, a.name FROM dok_akteure k JOIN akteure a ON a.id=k.akteur WHERE k.dok=?",
             (doc_id,))],
@@ -157,11 +162,12 @@ def _neu(con, *doc_ids):
 def felder_speichern(doc_id: str, absender: str = Form(""), empfaenger: str = Form(""),
                      datum: str = Form(""), betreff: str = Form(""), thema: str = Form("")):
     from datetime import date
-    try:
-        if datum.strip() and date.fromisoformat(datum.strip()) > date.today():
-            raise HTTPException(400, "Das Datum liegt in der Zukunft.")
+    datum = datum.strip().replace("\u2011", "-").replace("\u2013", "-")
+    try:  # ein Datum in der Zukunft ist erlaubt (z. B. Termin), bleibt aber in „Prüfen“, bis „Geprüft“
+        if datum:
+            datum = date.fromisoformat(datum).isoformat()
     except ValueError:
-        raise HTTPException(400, "Datum bitte als JJJJ-MM-TT angeben.")
+        return RedirectResponse(f"/dok/{doc_id}?fehler=datum", 303)
     con = _con()
     for k, v in (("absender", absender), ("empfaenger", empfaenger), ("datum", datum),
                  ("betreff", betreff), ("thema", thema)):
