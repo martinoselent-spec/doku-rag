@@ -15,6 +15,8 @@ def main():
     l.add_argument("--muster", help="nur Dateien, deren Pfad auf dieses Muster passt, z. B. '*.eml'")
     l.add_argument("--limit", type=int, help="höchstens so viele Dateien spiegeln (Probelauf)")
     l.add_argument("--ohne-nas", action="store_true", help="nicht spiegeln, nur Vorhandenes verarbeiten")
+    l.add_argument("--index", choices=["alles", "chunks", "nein"], default="alles",
+                   help="Modul 3a: alles (Standard), nur Chunks/Embeddings ohne LLM, oder gar nicht")
     sub.add_parser("werte", help="nur Modul 2: Normalisierung und Aliase")
     i = sub.add_parser("index", help="nur Modul 3a: Chunks, Embeddings, Beziehungen mit Beleg")
     i.add_argument("--limit", type=int, help="nur die ersten N Dokumente (feste Stichprobe)")
@@ -32,7 +34,8 @@ def main():
     if a.befehl == "lauf":
         from .lauf import lauf
         try:
-            lauf(cfg, a.ordner, a.muster, a.limit, a.ohne_nas)
+            lauf(cfg, a.ordner, a.muster, a.limit, a.ohne_nas,
+                 phasen={"alles": ("chunks", "beziehungen"), "chunks": ("chunks",), "nein": ()}[a.index])
         except nas.NasFehler as e:
             print(f"NAS nicht erreichbar, Lauf abgebrochen: {e}", file=sys.stderr)
             sys.exit(2)

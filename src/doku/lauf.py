@@ -317,7 +317,8 @@ def indizes_neu(cfg, con):
     schreiben.indizes(cfg, docs)
 
 
-def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -> dict:
+def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print, phasen=("chunks", "beziehungen")) -> dict:
+    """phasen: welche Teile von Modul 3a laufen (leer = Modul 3a ganz auslassen)."""
     con = db.verbinden(cfg.db_pfad)
     start = db.jetzt()
     zahlen = {"neu": 0, "verarbeitet": 0, "fertig": 0, "pruefen": 0, "ignoriert": 0, "fehler": 0}
@@ -366,10 +367,12 @@ def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print) -
         (cfg.arbeit / "fehler.log").open("a").write(f"{db.jetzt()} Modul 2\n{traceback.format_exc()}\n")
 
     try:  # Modul 3a: Chunks, Embeddings, Beziehungen; läuft schon einer, wird er hier übersprungen
-        m3 = modul3.lauf(cfg, log=log)
+        if not phasen:
+            raise BlockingIOError
+        m3 = modul3.lauf(cfg, phasen=phasen, log=log)
         zahlen.update({f"m3_{k}": v for k, v in m3.items() if not k.startswith("chunks_") or k == "chunks_neu"})
     except BlockingIOError:
-        log("  Modul 3 läuft schon, hier übersprungen")
+        log("  Modul 3 läuft schon, hier übersprungen" if phasen else "  Modul 3 ausgelassen")
     except Exception:
         zahlen["m3_fehler"] = 1
         log("  FEHLER    Modul 3, Einzelheiten in arbeit/fehler.log")
