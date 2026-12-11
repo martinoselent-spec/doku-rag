@@ -206,9 +206,11 @@ def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
     else:
         erste = lesung["seiten"][0]["text"] if lesung["seiten"] else ""
         f, pruefen = felder.brief_felder(erste, PurePosixPath(d["nas_pfad"]).name,
-                                        cfg.daten.get("eigene_namen", []))
+                                        cfg.daten.get("eigene_namen", []), _stand(cfg, con, d))
         voll = "\n".join(s["text"] for s in lesung["seiten"])
 
+    if f.get("datum") and f["datum"] > date.today().isoformat() and "datum" not in pruefen:
+        pruefen.append("datum")  # Datum in der Zukunft (z. B. falsch gestellte Uhr beim Absender einer Mail)
     for k in ("absender", "empfaenger", "datum", "betreff"):
         if korr.get(k):
             f[k] = korr[k]
@@ -234,6 +236,17 @@ def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
         titel = (f.get("betreff") or PurePosixPath(d["nas_pfad"]).stem).replace("]", ")")
         ereignisse.append(f"**Thema geändert**: [{titel}]({quote(md_pfad)}) von {alt_thema} nach {f['thema']}.")
     return status
+
+
+def _stand(cfg, con, d) -> date | None:
+    """Änderungszeit des Originals (auf dem NAS, sonst der Spiegelkopie): obere Grenze für das Datum eines Briefs."""
+    r = con.execute("SELECT mtime FROM dateien WHERE nas_pfad=?", (d["nas_pfad"],)).fetchone()
+    try:
+        if r and r["mtime"]:
+            return date.fromisoformat(r["mtime"][:10])
+        return date.fromtimestamp((cfg.originale / d["nas_pfad"]).stat().st_mtime)
+    except (OSError, ValueError):
+        return None
 
 
 def _speichern(con, d, typ, status, fehler, pruefen, f, md_pfad):

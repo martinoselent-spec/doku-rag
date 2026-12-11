@@ -22,6 +22,7 @@ def main():
     s = sub.add_parser("suche", help="Hybridsuche (Vektor + Volltext) über die Chunks")
     s.add_argument("frage")
     s.add_argument("--top", type=int)
+    s.add_argument("--absender", help="nur/zuerst Dokumente dieses Absenders (sonst aus der Frage erkannt)")
     sub.add_parser("okf", help="Ablage mit dem OKF-Prüfer prüfen")
     w = sub.add_parser("web", help="Weboberfläche starten")
     w.add_argument("--port", type=int)
@@ -54,7 +55,11 @@ def main():
         from .modul3 import verbinden
         from .suche import Suche
         con = verbinden(cfg.db_pfad)
-        for t in Suche(cfg, con).suchen(a.frage, a.top):
+        suche = Suche(cfg, con)
+        treffer = suche.suchen(a.frage, a.top, a.absender)
+        if suche.absender:
+            print("Absender: " + ", ".join(suche.absender))
+        for t in treffer:
             f = json.loads(t["felder"] or "{}")
             seite = f" S. {t['seite_von']}" if t["seite_von"] else ""
             print(f"{t['wert']:.4f}  {f.get('datum') or '–'}  {f.get('absender') or '–'}  {t['md_pfad']}{seite}")

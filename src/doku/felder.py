@@ -32,18 +32,64 @@ def _datum(j, m, t):
         d = date(j, int(m), int(t))
     except ValueError:
         return None
-    return d if date(1990, 1, 1) <= d <= date.today() + timedelta(days=60) else None
+    return d if date(1990, 1, 1) <= d <= date(2099, 12, 31) else None
 
 
-def daten_im_text(text: str):
+def datums_treffer(text: str) -> list[tuple[date, int, int]]:
+    """Alle Daten im Text mit Position: (Datum, Anfang, Ende), nach Position geordnet."""
     gef = []
     for m in D_NUM.finditer(text):
-        gef.append(_datum(m[3], m[2], m[1]))
+        gef.append((_datum(m[3], m[2], m[1]), m.start(), m.end()))
     for m in D_TXT.finditer(text):
-        gef.append(_datum(m[3], MONATE[m[2].lower()], m[1]))
+        gef.append((_datum(m[3], MONATE[m[2].lower()], m[1]), m.start(), m.end()))
     for m in D_ISO.finditer(text):
-        gef.append(_datum(m[1], m[2], m[3]))
-    return [d for d in gef if d]
+        gef.append((_datum(m[1], m[2], m[3]), m.start(), m.end()))
+    return sorted(t for t in gef if t[0])
+
+
+def daten_im_text(text: str, grenze: date | None = None):
+    grenze = grenze or date.today() + timedelta(days=60)
+    return [d for d, _, _ in datums_treffer(text) if d <= grenze]
+
+
+# Datum des Schreibens: "Datum: 03.12.2026", "Rechnungsdatum 03.12.2026", "Musterstadt, den 03.12.2026"
+# oder ein Datum allein in der Zeile
+DATUM_LABEL = re.compile(r"(?:datum|date|erstellt\s+am|ausgestellt\s+am)\s*:?\s*$", re.I)
+DATUM_ORT = re.compile(r"^(?:\s*|[A-ZÄÖÜ][\w .()/-]{1,40},\s*)(?:den\s+|am\s+)?$")
+# Daten in diesem Umfeld sind Fristen, Beginn- oder Ablauftermine, nicht das Datum des Schreibens
+FRIST_WORT = re.compile(r"(?:\b(?:bis|ab|zum|ende|endet|vor)\b|gültig|gueltig|fällig|faellig|frist|spätestens|"
+                        r"spaetestens|beginn|ablauf|laufzeit|termin|wirksam|zahlbar|bezahl|überweis|einzug|"
+                        r"abbuchung|lastschrift|vorlage)[^\n]{0,25}$", re.I)
+
+
+def datum_schreiben(kopf: str, grenze: date) -> tuple[date | None, bool]:
+    """Datum eines Briefs aus dem Kopf. Gibt (Datum, unsicher) zurück.
+
+    Ein Datum nach der Grenze (heute bzw. Änderungszeit der Datei) kann nicht das Datum des Schreibens sein;
+    meist ist es eine Frist oder ein Beginn („Beitrag ab 01.01.2027“), manchmal ein Lesefehler. Vorrang hat ein
+    markiertes Datum („Datum:“, „Ort, den …“, Datum allein in der Zeile), sonst das späteste Datum, das nicht nach
+    einer Frist aussieht, sonst das späteste überhaupt. Unsicher (-> Prüfen) ist es, wenn ein Datum nach der Grenze
+    verworfen wurde und kein markiertes Datum da ist, oder wenn nur Fristdaten übrig bleiben."""
+    markiert, normal, frist, zukunft = [], [], [], False
+    for d, a, e in datums_treffer(kopf):
+        if d > grenze:
+            zukunft = True
+            continue
+        zeile_vor = kopf[kopf.rfind("\n", 0, a) + 1:a]
+        zeile_nach = kopf[e:(kopf.find("\n", e) + 1 or len(kopf) + 1) - 1]
+        if FRIST_WORT.search(zeile_vor):
+            frist.append(d)
+        elif DATUM_LABEL.search(zeile_vor) or (DATUM_ORT.match(zeile_vor) and not zeile_nach.strip()):
+            markiert.append(d)
+        else:
+            normal.append(d)
+    if markiert:
+        return max(markiert), False
+    if normal:
+        return max(normal), zukunft
+    if frist:
+        return max(frist), True
+    return None, zukunft
 
 
 ANREDE = re.compile(r"^(Sehr geehrte|Guten Tag|Hallo|Liebe[rs]?\s)", re.I)
@@ -68,22 +114,33 @@ def _zeilen(text, n):
     return [z.strip() for z in text.splitlines() if z.strip()][:n]
 
 
-def brief_felder(text: str, dateiname: str, eigene: list[str] = ()) -> tuple[dict, list]:
-    """Felder aus der ersten Seite eines Briefs. Gibt (felder, zu_pruefen) zurück."""
+def brief_felder(text: str, dateiname: str, eigene: list[str] = (), stand: date | None = None) -> tuple[dict, list]:
+    """Felder aus der ersten Seite eines Briefs. Gibt (felder, zu_pruefen) zurück.
+    stand: Änderungszeit der Originaldatei (obere Grenze für das Datum)."""
     f, pruefen = {}, []
     text = unicodedata.normalize("NFKC", text)  # Ligaturen aus PDFs: "Betreﬀ" -> "Betreff"
     kopf = _zeilen(text, 40)
 
-    # Datum: spätestes plausibles Datum im Briefkopf, sonst auf der Seite, sonst Dateiname
-    d = daten_im_text("\n".join(kopf)) or daten_im_text(text)
+    # Datum: im Briefkopf (siehe datum_schreiben), sonst auf der Seite, sonst Dateiname. Nie nach der Grenze:
+    # heute bzw. Änderungszeit der Datei (ein Schreiben ist nicht jünger als sein Scan).
+    grenze = min(date.today(), stand) if stand and stand >= date(1990, 1, 1) else date.today()
+    d, unsicher = datum_schreiben("\n".join(kopf), grenze)
+    if not d:
+        d, unsicher2 = datum_schreiben(text, grenze)
+        unsicher = unsicher or unsicher2
+    if not d and grenze < date.today():  # Änderungszeit der Datei passt nicht (z. B. alte Zeit beim Kopieren)
+        d = datum_schreiben("\n".join(kopf), date.today())[0] or datum_schreiben(text, date.today())[0]
+        unsicher = True
     if d:
-        f["datum"] = max(d).isoformat()
+        f["datum"] = d.isoformat()
+        if unsicher:
+            pruefen.append("datum")
     else:
         m = D_DATEI.search(dateiname)
         dd = _datum(m[1], m[2], m[3]) if m else None
         if not dd and (mm := D_MONAT.search("\n".join(kopf))):
             dd = _datum(mm[2], MONATE[mm[1].lower()], 1)  # "September 2026"
-        if dd:
+        if dd and dd <= grenze:
             f["datum"] = dd.isoformat()
         pruefen.append("datum")
 

@@ -221,3 +221,25 @@ def test_neu_exportierte_mail_ersetzt_alte(umgebung):
     assert json.loads(behalten["felder"])["thema"] == "Finanzen"  # Korrektur ist mitgewandert
     assert "attachment" not in (behalten["fehler"] or "")
     assert okf.pruefen(cfg.ablage) == []
+
+
+def test_datum_nie_in_der_zukunft():
+    from datetime import date
+    from doku.felder import brief_felder, datum_schreiben
+    heute = date(2026, 12, 11)
+    # Beitrag ab nächstem Jahr: der Beginn ist nicht das Datum des Schreibens
+    kopf = "HUK Versicherung\nMusterstadt, 20.11.2026\nIhr Beitrag ab 01.01.2027\nBitte zahlen bis 15.12.2026"
+    assert datum_schreiben(kopf, heute) == (date(2026, 11, 20), False)
+    # ohne markiertes Datum: das Zukunftsdatum wird verworfen, aber Prüfen
+    assert datum_schreiben("Firma\n03.11.2026 Text\nNeuer Tarif 01.02.2027 Text", heute) == (date(2026, 11, 3), True)
+    # Fristen zählen erst, wenn sonst nichts da ist
+    assert datum_schreiben("Firma\nZahlbar bis 30.11.2026\nRechnungsdatum: 02.11.2026", heute)[0] == date(2026, 11, 2)
+    assert datum_schreiben("Firma\nFällig am 30.11.2026", heute) == (date(2026, 11, 30), True)
+    # Änderungszeit der Datei ist die Grenze: ein Schreiben ist nicht jünger als sein Scan
+    f, pruefen = brief_felder("Firma\nText 05.10.2026 und 20.10.2026", "x.pdf", stand=date(2026, 10, 10))
+    assert f["datum"] == "2026-10-05" and "datum" in pruefen
+    # Änderungszeit unbrauchbar (älter als alle Daten) -> Datum trotzdem, aber Prüfen
+    f, pruefen = brief_felder("Firma\nKiel, den 05.10.2026", "x.pdf", stand=date(2001, 1, 1))
+    assert f["datum"] == "2026-10-05" and "datum" in pruefen
+    f, pruefen = brief_felder("Firma\nKiel, den 05.10.2026", "x.pdf", stand=date(2026, 10, 7))
+    assert f["datum"] == "2026-10-05" and "datum" not in pruefen
