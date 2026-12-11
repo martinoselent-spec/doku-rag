@@ -6,6 +6,7 @@
 <a href="/pruefen?modul=2" {% if modul=='2' %}style="font-weight:600"{% endif %}>2</a> ·
 <a href="/pruefen?modul=3" {% if modul=='3' %}style="font-weight:600"{% endif %}>3</a></span>
 {% if vorschlaege %}<a href="/aliase" class="tag pruefen">{{ vorschlaege }} Alias-Vorschläge</a>{% endif %}
+{% if wiki_pruefen %}<a href="/wiki#pruefen" class="tag pruefen">{{ wiki_pruefen }} Wiki-Aussagen (3b)</a>{% endif %}
 <span style="flex:1"></span>
 <span class="muted">Markierte</span><select name="thema">{% for t in themen %}<option>{{ t }}</option>{% endfor %}</select>
 <button>Thema zuweisen</button></div>

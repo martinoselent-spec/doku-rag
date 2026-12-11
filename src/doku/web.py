@@ -5,12 +5,13 @@ import shutil
 import threading
 import tomllib
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import config, db, modul2, modul3, stammdaten
+from . import config, db, modul2, modul3, stammdaten, wiki
 from .beziehungen import RELATION_TEXT
 from .lauf import indizes_neu, lauf, verarbeiten
 from .schreiben import log as log_schreiben
@@ -95,10 +96,12 @@ def dokumente(request: Request, status: str = "", q: str = ""):
 def pruefen(request: Request):
     modul = request.query_params.get("modul", "")
     docs = [d for d in _liste("pruefen") if not modul or modul in d["module"]]
-    vorschlaege = _con().execute("SELECT COUNT(*) FROM alias_vorschlaege").fetchone()[0]
+    con = wiki.verbinden(cfg.db_pfad)
+    vorschlaege = con.execute("SELECT COUNT(*) FROM alias_vorschlaege").fetchone()[0]
+    wiki_pruefen = con.execute("SELECT COUNT(DISTINCT seite || schluessel) FROM wiki_pruefen").fetchone()[0]
     return vorlagen.TemplateResponse(request, "pruefen.html", {
         "reiter": "pruefen", "docs": docs, "themen": list(cfg.themen) + ["Unsortiert"], "modul": modul,
-        "vorschlaege": vorschlaege})
+        "vorschlaege": vorschlaege, "wiki_pruefen": wiki_pruefen})
 
 
 @app.get("/dok/{doc_id}")
@@ -373,6 +376,40 @@ def suche_seite(request: Request, q: str = "", absender: str = ""):
     return vorlagen.TemplateResponse(request, "suche.html", {"reiter": "suche", "q": q, "treffer": treffer,
                                                               "fehler": fehler, "absender": absender,
                                                               "erkannt": erkannt})
+
+
+# ---------- Modul 3b: Themen-Wiki ----------
+
+@app.get("/wiki")
+def wiki_seite(request: Request, seite: str = ""):
+    con = wiki.verbinden(cfg.db_pfad)
+    seiten = wiki.status(cfg, con)
+    md, aktuell = "", None
+    if seite:
+        aktuell = next((s for s in seiten if s["seite"] == seite), None)
+        if not aktuell:
+            raise HTTPException(404)
+        p = cfg.ablage / aktuell["md"]
+        md = p.read_text(encoding="utf-8") if p.exists() else ""
+    funde = {}
+    for f in wiki.pruefen_liste(con):
+        if not seite or f["seite"] == seite:
+            funde.setdefault((f["seite"], f["schluessel"]), {**f, "gruende": []})["gruende"].append(f["grund"])
+    return vorlagen.TemplateResponse(request, "wiki.html", {
+        "reiter": "wiki", "seiten": seiten, "seite": seite, "aktuell": aktuell, "md": md,
+        "funde": list(funde.values()), "abschnitte": dict(wiki.ABSCHNITTE)})
+
+
+@app.post("/wiki/entscheiden")
+def wiki_entscheiden(seite: str = Form(...), schluessel: str = Form(...), entscheidung: str = Form(...),
+                     zurueck: str = Form("")):
+    """ok | entfernen | zuruecknehmen. Danach wird die Seite ohne LLM neu geschrieben."""
+    if entscheidung not in ("ok", "entfernen", "zuruecknehmen"):
+        raise HTTPException(400)
+    con = wiki.verbinden(cfg.db_pfad)
+    wiki.entscheiden(con, seite, schluessel, None if entscheidung == "zuruecknehmen" else entscheidung)
+    wiki.schreiben_alle(cfg, con)
+    return RedirectResponse(f"/wiki?seite={quote(zurueck)}#pruefen" if zurueck else "/wiki#pruefen", 303)
 
 
 # ---------- Graph der Beziehungen ----------

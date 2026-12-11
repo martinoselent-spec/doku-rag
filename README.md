@@ -2,7 +2,7 @@
 
 Lokale Pipeline für Schreiben und E-Mails des täglichen Lebens.
 
-Modul 1: PDFs und `.eml` vom NAS in sortierte Markdown-Dateien im Open Knowledge Format (OKF) umwandeln, mit OCR, Index je Ordner und kleiner Weboberfläche zur Nachbearbeitung. Modul 2: Werte normalisieren (Datum, Frist, Betrag mit Währung, IBAN, Kennungen, Telefon) und Schreibweisen von Personen und Organisationen zusammenführen. Modul 3a: Chunks, Embeddings, Hybridsuche und Beziehungen mit wörtlichem Beleg. Plan: [PLAN.md](PLAN.md).
+Modul 1: PDFs und `.eml` vom NAS in sortierte Markdown-Dateien im Open Knowledge Format (OKF) umwandeln, mit OCR, Index je Ordner und kleiner Weboberfläche zur Nachbearbeitung. Modul 2: Werte normalisieren (Datum, Frist, Betrag mit Währung, IBAN, Kennungen, Telefon) und Schreibweisen von Personen und Organisationen zusammenführen. Modul 3a: Chunks, Embeddings, Hybridsuche und Beziehungen mit wörtlichem Beleg. Modul 3b: Themen-Wiki je Thema und Jahr (vorbereitet, wartet auf das starke Modell). Plan: [PLAN.md](PLAN.md).
 
 ## Stand
 
@@ -29,6 +29,16 @@ ollama create doku-qwen3-4b -f Modelfile
 ```
 
 Idempotent und wiederaufnehmbar: Jedes Dokument wird einzeln gespeichert; neu bearbeitet wird nur, wenn sich Text, Kopf, Modell, Prompt oder Parameter ändern. Nach einem Abbruch (Laptop schläft, Strom weg) macht `doku index` dort weiter, wo es aufgehört hat. Ist der Server dreimal in Folge nicht erreichbar, bricht der Lauf ab. Es läuft immer nur ein Modul-3-Lauf (Sperre `arbeit/modul3.lock`); läuft schon einer, überspringt `doku lauf` Modul 3. Die Ausgabe enthält nur Anzahlen; die Zusammenfassung jedes Laufs steht in `arbeit/modul3.log`.
+
+**Modul 3b, Themen-Wiki** (vorbereitet, Plan Abschnitt 11, 3b): eine Seite je Thema und Jahr unter `Ablage/wiki/`, dazu eine Überblicksseite je Thema. Das LLM liefert Aussagen mit Quellen als JSON und setzt für Beträge, Daten und Nummern nur Platzhalter auf die Werte aus Modul 2 (`{{D3.W2}}`); das Programm füllt sie ein. Selbst geschriebene Werte, unbekannte Platzhalter und unklare Werte kommen nach „Prüfen“ (Reiter „Wiki“). Eigenes Modell in `config.toml` `[wiki]` (z. B. Gaming-PC), eigener Befehl, läuft als Stapel nachts (`vorlagen/doku-wiki.timer`):
+
+```bash
+uv run doku wiki --plan                              # Seitenplan (nur Anzahlen)
+uv run doku wiki --thema Versicherungen --jahr 2025  # eine Seite
+uv run doku wiki                                     # alle Seiten
+uv run doku wiki --schreiben                         # Werte neu einfüllen, ohne LLM
+uv run python werkzeuge/wiki_vergleich.py --help     # Modellvergleich (Testplan)
+```
 
 **Stammdaten (Wissensmanifest)**, Reiter „Einstellungen“: feste Angaben, die als gesetzt gelten (du, Ehefrau, Kinder, Wohnorte, Fahrzeuge mit Kennzeichen, Verträge mit Nummern). Die Datei liegt in `~/doku/stammdaten.toml`, nicht im Repo (persönliche Daten, zusätzlich in `.gitignore`); Aufbau siehe `src/doku/stammdaten.py`, bearbeiten per Formular oder als TOML-Text. Wirkung:
 
