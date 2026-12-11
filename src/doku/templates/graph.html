@@ -1,0 +1,82 @@
+{% extends "base.html" %}{% block inhalt %}
+<form id="filter" class="zeile">
+<select name="akteur"><option value="">alle Akteure</option>{% for a in akteure %}<option value="{{ a.id }}">{{ a.name }} ({{ a.n }})</option>{% endfor %}</select>
+<select name="thema"><option value="">alle Themen</option>{% for t in themen %}<option>{{ t }}</option>{% endfor %}</select>
+<select name="jahr"><option value="">alle Jahre</option>{% for j in jahre %}<option>{{ j }}</option>{% endfor %}</select>
+<select name="relation"><option value="">alle Beziehungen</option>{% for r in relationen %}<option value="{{ r }}">{{ relation_text.get(r, r) }}</option>{% endfor %}</select>
+<label><input type="checkbox" name="sachen" value="1"> auch Verträge, Fristen, Forderungen</label>
+<span id="info" class="muted"></span>
+</form>
+<div style="display:flex;gap:12px;align-items:stretch">
+<div id="netz" style="flex:1;height:75vh;background:var(--panel);border:1px solid var(--border);border-radius:8px"></div>
+<aside id="panel" style="width:360px;max-height:75vh;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px">
+<p class="muted">Knoten oder Linie anklicken. Doppelklick auf einen Akteur zeigt nur dessen Beziehungen.<br>
+Grün: Organisation, Blau: Person, Grau: Vertrag/Frist/Forderung. Linienstärke: Anzahl der Belege.</p></aside>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.9/standalone/umd/vis-network.min.js"></script>
+<script>
+const RT = {{ relation_text|tojson }};
+const form = document.getElementById('filter'), panel = document.getElementById('panel'), info = document.getElementById('info');
+const css = getComputedStyle(document.documentElement), farbe = n => css.getPropertyValue(n).trim();
+const FARBE = {Organisation: '#059669', Person: '#2563eb', Sache: '#9ca3af'};
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+let netz, kanten = {}, knoten = {};
+const p0 = new URLSearchParams(location.search);
+for (const el of form.elements) if (p0.has(el.name)) el.type === 'checkbox' ? el.checked = p0.get(el.name) === '1' : el.value = p0.get(el.name);
+
+function params() {
+  const p = new URLSearchParams();
+  for (const el of form.elements) {
+    if (el.type === 'checkbox') { if (form.akteur.value || el.checked) p.set(el.name, el.checked ? '1' : '0'); }
+    else if (el.name && el.value) p.set(el.name, el.value);
+  }
+  return p;
+}
+async function laden() {
+  const p = params();
+  history.replaceState(null, '', '/graph' + (p.toString() ? '?' + p : ''));
+  info.textContent = 'lädt …';
+  const d = await (await fetch('/graph/daten?' + p)).json();
+  knoten = Object.fromEntries(d.knoten.map(k => [k.id, k]));
+  kanten = {};
+  const max = Math.max(1, ...d.kanten.map(k => k.n));
+  const nodes = d.knoten.map(k => ({id: k.id, label: k.label, value: k.n, shape: k.art === 'Sache' ? 'box' : 'dot',
+    color: FARBE[k.art] || FARBE.Sache, font: {color: farbe('--text'), size: k.art === 'Sache' ? 11 : 14}}));
+  const edges = d.kanten.map((k, i) => { kanten[i] = k; return {id: i, from: k.from, to: k.to, arrows: 'to',
+    width: 1 + 5 * k.n / max, title: `${RT[k.relation] || k.relation} (${k.n})`,
+    label: d.kanten.length <= 60 ? (RT[k.relation] || k.relation) : undefined,
+    font: {size: 10, color: farbe('--muted'), strokeWidth: 0}, color: {color: farbe('--muted'), opacity: 0.45, highlight: farbe('--accent'), hover: farbe('--accent')}}; });
+  info.textContent = `${d.knoten.length} Knoten, ${d.kanten.length} Linien, ${d.beziehungen} Beziehungen` +
+    (d.gekuerzt ? ` (${d.gekuerzt} seltenere Linien ausgeblendet, bitte filtern)` : '');
+  const daten = {nodes: new vis.DataSet(nodes), edges: new vis.DataSet(edges)};
+  const opt = {physics: {solver: 'forceAtlas2Based', stabilization: {iterations: 200}},
+    nodes: {scaling: {min: 6, max: 40, label: {enabled: true, min: 11, max: 22}}},
+    interaction: {hover: true, tooltipDelay: 150}};
+  if (netz) netz.destroy();
+  netz = new vis.Network(document.getElementById('netz'), daten, opt);
+  netz.on('click', e => e.nodes.length ? zeigeKnoten(e.nodes[0]) : e.edges.length && zeigeKante(e.edges[0]));
+  netz.on('doubleClick', e => { const k = knoten[e.nodes[0]]; if (k && k.akteur) { form.akteur.value = k.akteur; laden(); } });
+}
+function zeigeKnoten(id) {
+  const k = knoten[id];
+  const linien = Object.values(kanten).filter(x => x.from === id || x.to === id).sort((a, b) => b.n - a.n);
+  let h = `<h3 style="margin-top:0">${esc(k.label)}</h3><p class="muted">${esc(k.art)} · ${k.n} Beziehungen</p>`;
+  if (k.akteur) h += `<p><a href="#" onclick="form.akteur.value='${esc(k.akteur)}';laden();return false">nur diesen Akteur zeigen</a> · <a href="/aliase?q=${encodeURIComponent(k.label)}">Akteur und Aliase</a></p>`;
+  h += '<ul style="padding-left:18px">' + linien.slice(0, 40).map(x => {
+    const andere = knoten[x.from === id ? x.to : x.from];
+    return `<li>${x.from === id ? '' : esc(andere.label) + ' '}<b>${esc(RT[x.relation] || x.relation)}</b>${x.from === id ? ' ' + esc(andere.label) : ''} (${x.n})</li>`;
+  }).join('') + '</ul>';
+  panel.innerHTML = h;
+}
+function zeigeKante(i) {
+  const k = kanten[i];
+  let h = `<h3 style="margin-top:0">${esc(knoten[k.from].label)} <span class="muted">${esc(RT[k.relation] || k.relation)}</span> ${esc(knoten[k.to].label)}</h3>`;
+  h += `<p class="muted">${k.n} Beleg${k.n === 1 ? '' : 'e'}${k.n > k.belege.length ? `, die ersten ${k.belege.length}` : ''}</p>`;
+  h += k.belege.map(b => `<p><a href="/dok/${esc(b.dok)}#beziehungen">${esc(b.datum || 'ohne Datum')} · ${esc(b.betreff)}</a><br>
+    <span class="muted">„${esc(b.beleg)}“${b.seite ? ' (S. ' + b.seite + ')' : ''}</span></p>`).join('');
+  panel.innerHTML = h;
+}
+form.addEventListener('change', laden);
+laden();
+</script>
+{% endblock %}

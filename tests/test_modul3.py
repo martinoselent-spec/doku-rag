@@ -219,3 +219,30 @@ def test_status_und_akteure_nachziehen(umgebung):
     from doku import web
     importlib.reload(web)
     assert "Modul 3a" in TestClient(web.app).get("/").text
+
+
+def test_graph(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    con = modul3.verbinden(cfg.db_pfad)
+    from doku import graph
+    f = graph.filterwerte(con)
+    assert f["akteure"] and f["relationen"]
+    mit = graph.daten(con, sachen=True)
+    assert mit["beziehungen"] == 2  # nur belegte, die unbelegten aus „Prüfen“ fehlen
+    k = mit["kanten"][0]
+    assert k["belege"][0]["dok"] and k["belege"][0]["beleg"]
+    assert {k["from"], k["to"]} <= {n["id"] for n in mit["knoten"]}
+    akt = f["akteure"][0]["id"]
+    assert all(akt in (kk["from"][2:], kk["to"][2:]) for kk in graph.daten(con, akteur=akt)["kanten"])
+    assert graph.daten(con, jahr="1900", sachen=True)["kanten"] == []
+
+    import importlib
+
+    from fastapi.testclient import TestClient
+
+    from doku import web
+    importlib.reload(web)
+    c = TestClient(web.app)
+    assert "vis-network" in c.get("/graph").text
+    assert c.get("/graph/daten", params={"sachen": "1"}).json()["beziehungen"] == 2
