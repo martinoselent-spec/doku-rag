@@ -273,6 +273,8 @@ def indizes(cfg, docs: list[dict]):
     jahre = sorted(baum, reverse=True)
     extra = "\n\n* [Akteure](akteure/index.md) - Personen und Organisationen (Modul 2)" \
         if (cfg.ablage / "akteure" / "index.md").exists() else ""
+    if (cfg.ablage / "wiki" / "index.md").exists():
+        extra += "\n* [Themen-Wiki](wiki/index.md) - eine Seite je Thema und Jahr (Modul 3b)"
     atomar(wurzel, "---\n" + yaml.safe_dump(fm, sort_keys=False, allow_unicode=True) + "---\n\n# Ablage\n\n"
            + "\n".join(f"* [{j}]({j}/index.md) - {zaehl[j]} Dokumente" for j in jahre) + extra + "\n")
     atomar(cfg.ablage / "Übersicht.md", "# Übersicht\n\n| Jahr | Anzahl |\n|---|---|\n"

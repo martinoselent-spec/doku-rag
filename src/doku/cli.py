@@ -1,4 +1,4 @@
-"""Befehle: doku lauf | doku werte | doku index | doku suche | doku okf | doku web"""
+"""Befehle: doku lauf | doku werte | doku index | doku wiki | doku suche | doku okf | doku web"""
 
 import argparse
 import json
@@ -25,6 +25,16 @@ def main():
     s.add_argument("frage")
     s.add_argument("--top", type=int)
     s.add_argument("--absender", help="nur/zuerst Dokumente dieses Absenders (sonst aus der Frage erkannt)")
+    wk = sub.add_parser("wiki", help="Modul 3b: Themen-Wiki je Thema und Jahr (starkes Modell, Stapel)")
+    wk.add_argument("--plan", action="store_true", help="nur Seitenplan ausgeben (Anzahlen, ohne LLM)")
+    wk.add_argument("--thema", action="append", help="nur dieses Thema (mehrfach möglich)")
+    wk.add_argument("--jahr", action="append", help="nur dieses Jahr (mehrfach möglich)")
+    wk.add_argument("--limit", type=int, help="höchstens so viele Seiten mit LLM-Arbeit")
+    wk.add_argument("--neu", action="store_true", help="ausgewählte Seiten ganz neu erzeugen")
+    wk.add_argument("--schreiben", action="store_true", help="nur Seiten aus den Rohfassungen neu schreiben, ohne LLM")
+    wk.add_argument("--prompt", action="store_true", help="Prompt der ersten --thema/--jahr-Seite nach arbeit/wiki/")
+    wk.add_argument("--modell", help="anderes Modell als in config.toml [wiki] (z. B. für den Modellvergleich)")
+    wk.add_argument("--url", help="anderer OpenAI-kompatibler Endpunkt als in config.toml [wiki]")
     sub.add_parser("okf", help="Ablage mit dem OKF-Prüfer prüfen")
     w = sub.add_parser("web", help="Weboberfläche starten")
     w.add_argument("--port", type=int)
@@ -69,6 +79,30 @@ def main():
             print("    " + t["text"][:200].replace("\n", " "))
             if t["dubletten"]:
                 print(f"    + {len(t['dubletten'])} gleich abgelegt: " + ", ".join(x["md_pfad"] for x in t["dubletten"]))
+    elif a.befehl == "wiki":
+        from . import wiki
+        if a.modell or a.url:
+            cfg.daten.setdefault("wiki", {})
+            cfg.daten["wiki"].update({k: v for k, v in (("llm_modell", a.modell), ("llm_url", a.url)) if v})
+        con = wiki.verbinden(cfg.db_pfad)
+        if a.plan:
+            print(wiki.plan_text(wiki.plan(cfg, con)))
+        elif a.prompt:
+            if not (a.thema and a.jahr):
+                sys.exit("--prompt braucht --thema und --jahr")
+            ziel = wiki.prompt_ausgeben(cfg, a.thema[0], a.jahr[0])
+            print(f"Prompt: {ziel} ({ziel.stat().st_size} Bytes)" if ziel else "keine Dokumente für diese Seite")
+        elif a.schreiben:
+            print(wiki.schreiben_alle(cfg, con))
+        else:
+            if a.neu:
+                print(f"{wiki.zuruecksetzen(cfg, con, a.thema, a.jahr)} Seiten werden neu erzeugt")
+            try:
+                z = wiki.lauf(cfg, a.thema, a.jahr, a.limit)
+            except BlockingIOError:
+                print("Wiki-Lauf läuft schon (arbeit/wiki.lock)", file=sys.stderr)
+                sys.exit(3)
+            sys.exit(1 if "abbruch" in z else 0)
     elif a.befehl == "okf":
         from .okf import pruefen
         probleme = pruefen(cfg.ablage)
