@@ -168,7 +168,7 @@ def bilden(nennungen_je_dok: dict, entscheidungen: list[tuple], iban_je_dok: dic
     for k in keys:
         g.finden(k)
     for a, b in zusammen:
-        if a in namen and b in namen:
+        if a in namen and b in namen and a not in allein and b not in allein:  # abgetrennt bleibt abgetrennt
             g.vereinen(a, b, manuell=True)
 
     def art(k):

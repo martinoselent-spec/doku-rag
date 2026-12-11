@@ -172,3 +172,60 @@ def test_web_werte_und_aliase(umgebung):
     assert con2.execute("SELECT COUNT(*) FROM alias_entscheidungen").fetchone()[0] == 1
     assert con2.execute("SELECT COUNT(*) FROM akteure WHERE art='Organisation'").fetchone()[0] == len(ids) - 1
     assert okf.pruefen(cfg.ablage) == []
+
+
+def test_abtrennen_nach_zusammenfuehren(tmp_path):
+    """Abtrennen muss auch wirken, wenn die Schreibweise vorher manuell zusammengeführt wurde;
+    der Rest der Gruppe bleibt zusammen, und Beziehungen (Modul 3) zeigen danach auf den neuen Akteur."""
+    from doku import modul3
+    con = modul3.verbinden(tmp_path / "t.sqlite")
+    roh = [("Allianz", "pdf"), ("Allianz Versicherungs-AG", "pdf"), ("Allianz Lebensversicherung", "pdf")]
+    nenn = {str(i): [("absender", n) for n in nennungen(r, t)] for i, (r, t) in enumerate(roh)}
+    docs = [{"id": d, "typ": "pdf", "felder": {"absender": r}} for d, (r, _) in zip(nenn, roh)]
+
+    def bilden_db():
+        akteure, je_dok, _ = modul2.aliase_bilden(con, docs, {})
+        return {k: aid for aid, a in akteure.items() for k in a["schluessel"]}
+
+    k1, k2, k3 = "allianz", "allianz versicherungs", "allianz lebensversicherung"
+    # Akteure über die Weboberfläche zusammengeführt (je ein Schlüssel beider Seiten)
+    modul2.entscheiden(con, k1, k2, "zusammen")
+    bilden_db()
+    modul2.entscheiden(con, k1, k3, "zusammen")
+    z = bilden_db()
+    assert z[k1] == z[k2] == z[k3]
+    # Beziehung aus Modul 3, Subjekt ist die abgetrennte Schreibweise
+    con.execute("INSERT INTO beziehungen (dok, nr, schluessel, subjekt, subjekt_akteur, relation, objekt, status) "
+                "VALUES ('0', 1, 'x', 'Allianz', ?, 'gehoert_zu', 'Vertrag 1', 'belegt')", (z[k1],))
+    con.commit()
+
+    modul2.entscheiden(con, k1, "", "allein")  # abtrennen
+    z = bilden_db()
+    assert z[k1] != z[k2] and z[k2] == z[k3]   # abgetrennt, Rest bleibt zusammen
+    ents = {(r["a"], r["b"]): r["entscheidung"] for r in con.execute("SELECT * FROM alias_entscheidungen")}
+    assert not any(e == "zusammen" and k1 in (a, b) for (a, b), e in ents.items())
+    assert modul3.akteure_zuordnen(con, modul3.akteure_laden(con)) == 1
+    assert con.execute("SELECT subjekt_akteur FROM beziehungen").fetchone()[0] == z[k1]
+    assert bilden_db() == z  # idempotent
+
+    # später wieder zusammengeführt: die jüngere Entscheidung gilt, „allein“ fällt weg
+    con.execute("UPDATE alias_entscheidungen SET zeit='2000-01-01' WHERE entscheidung='allein'")
+    modul2.entscheiden(con, k1, k2, "zusammen")
+    z = bilden_db()
+    assert z[k1] == z[k2] == z[k3]
+    assert not con.execute("SELECT 1 FROM alias_entscheidungen WHERE entscheidung='allein'").fetchone()
+
+
+def test_alte_widersprueche_werden_bereinigt(tmp_path):
+    """Vor dem Fix gespeichert: „zusammen“ älter als „allein“ – beim nächsten Lauf wird abgetrennt."""
+    con = modul2.verbinden(tmp_path / "t.sqlite")
+    con.execute("""INSERT INTO akteure VALUES ('organisationen/allianz','Organisation','Allianz','[]','[]',
+                   '["allianz","allianz lebensversicherung","allianz versicherungs"]')""")
+    con.executemany("INSERT INTO alias_entscheidungen VALUES (?,?,?,?)", [
+        ("allianz", "allianz versicherungs", "zusammen", "2026-12-10T10:00:00+01:00"),
+        ("allianz", "allianz lebensversicherung", "zusammen", "2026-12-10T10:00:00+01:00"),
+        ("allianz", "", "allein", "2026-12-11T09:22:48+01:00")])
+    assert modul2.entscheidungen_bereinigen(con) == 2
+    rest = {(r["a"], r["b"]) for r in con.execute("SELECT a, b FROM alias_entscheidungen WHERE entscheidung='zusammen'")}
+    assert rest == {("allianz lebensversicherung", "allianz versicherungs")}
+    assert modul2.entscheidungen_bereinigen(con) == 0
