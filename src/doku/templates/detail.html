@@ -28,7 +28,7 @@
 <input type="file" name="datei" accept="application/pdf" required><button>Hochladen</button></form></td></tr>{% endfor %}</table>
 <p class="muted">Erst „OCR anstoßen“ versuchen. Eine hochgeladene Fassung bleibt fest bei Anhang Nr. dieser Mail.</p>{% endif %}
 <h3 id="werte" style="margin:16px 0 6px">Werte (Modul 2)</h3>
-{% if akteure %}<p>{% for a in akteure %}{{ 'Absender' if a.rolle=='absender' else 'Empfänger' }}: <a href="/aliase?q={{ a.name|urlencode }}">{{ a.name }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+{% if akteure %}<p>{% for a in akteure %}{{ {'absender': 'Absender', 'empfaenger': 'Empfänger', 'betrifft': 'Betrifft'}[a.rolle] }}: <a href="/aliase?q={{ a.name|urlencode }}">{{ a.name }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
 {% set offen = werte|selectattr('pruefen')|list %}{% set geprueft = werte|selectattr('geprueft')|list %}
 {% if offen or geprueft %}<table><tr><th>Nr</th><th>Art</th><th>Rohwert</th><th>Fundstelle</th><th>Normalwert</th></tr>
 {% for w in offen + geprueft %}<tr><td>{{ w.nr }}</td><td>{{ w.art }}{% if w.typ %} ({{ w.typ }}){% endif %}</td>

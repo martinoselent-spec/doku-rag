@@ -17,7 +17,9 @@ from urllib.parse import quote
 
 import yaml
 
-from . import aliase, db, werte
+from rapidfuzz import fuzz
+
+from . import aliase, db, stammdaten, werte
 from .schreiben import _bestehend, atomar, rel_link
 
 WERTE_VERSION = 1
@@ -36,7 +38,8 @@ CREATE TABLE IF NOT EXISTS werte_korrekturen (
     PRIMARY KEY (id, schluessel)
 );
 CREATE TABLE IF NOT EXISTS akteure (
-    id TEXT PRIMARY KEY, art TEXT, name TEXT, aliase TEXT, domains TEXT, schluessel TEXT
+    id TEXT PRIMARY KEY, art TEXT, name TEXT, aliase TEXT, domains TEXT, schluessel TEXT,
+    stamm TEXT                   -- JSON, nur für Einträge aus den Stammdaten
 );
 CREATE TABLE IF NOT EXISTS dok_akteure (
     dok TEXT, rolle TEXT, akteur TEXT, PRIMARY KEY (dok, rolle, akteur)
@@ -50,6 +53,8 @@ CREATE TABLE IF NOT EXISTS alias_entscheidungen (
 );
 """
 
+WERTE_VERSION_STAMM = 1  # zusammen mit den Kennungen aus den Stammdaten Teil der Eingabe von dok_werte
+ROLLE = {"absender": "Absender", "empfaenger": "Empfänger", "betrifft": "über Kennung"}
 ART_NAME = {"datum": "Datum", "frist": "Frist", "betrag": "Betrag", "iban": "IBAN", "kennung": "Kennung",
             "telefon": "Telefon"}
 
@@ -59,6 +64,8 @@ def verbinden(pfad):
     con.executescript(SCHEMA)
     if "md_stand" not in {r[1] for r in con.execute("PRAGMA table_info(dok_werte)")}:
         con.execute("ALTER TABLE dok_werte ADD COLUMN md_stand TEXT")
+    if "stamm" not in {r[1] for r in con.execute("PRAGMA table_info(akteure)")}:
+        con.execute("ALTER TABLE akteure ADD COLUMN stamm TEXT")
     return con
 
 
@@ -89,7 +96,38 @@ def wert_korrigieren(con, doc_id, schl, wert):
     con.commit()
 
 
-def werte_rechnen(cfg, con, d) -> tuple[list, bool]:
+def stamm_kennungen(stamm) -> dict:
+    """{normalisierte Kennung: (eintrag_id, Kennung wie in den Stammdaten)}"""
+    erg = {}
+    for e in stamm:
+        for roh in e["kennungen"]:
+            n = stammdaten.kennung_norm(roh)
+            if len(n) >= stammdaten.MIN_KENNUNG:
+                erg.setdefault(n, (e["id"], roh))
+    return erg
+
+
+def stamm_abgleichen(ws, kenn: dict):
+    """Kennungen und IBAN mit den Stammdaten vergleichen: gleich -> `stamm` = Eintrag; fast gleich (Lesefehler
+    oder anderer Vertrag) -> „Prüfen“. Von dir geprüfte Werte bleiben, wie sie sind."""
+    if not kenn:
+        return
+    for w in ws:
+        if w["art"] not in ("kennung", "iban") or not w.get("wert"):
+            continue
+        n = stammdaten.kennung_norm(w["wert"])
+        if n in kenn:
+            w["stamm"] = kenn[n][0]
+        elif not w.get("pruefen") and not w.get("geprueft") and len(n) >= stammdaten.MIN_KENNUNG:
+            for k, (_, roh) in kenn.items():
+                if abs(len(k) - len(n)) <= 1 and fuzz.ratio(k, n) >= stammdaten.AEHNLICH:
+                    w["pruefen"] = True
+                    w["grund"] = "weicht von den Stammdaten ab"
+                    w["optionen"] = [roh]
+                    break
+
+
+def werte_rechnen(cfg, con, d, kenn: dict | None = None) -> tuple[list, bool]:
     """(werte, neu_gerechnet) für ein Dokument, mit Cache in dok_werte."""
     cache = cfg.arbeit / "lesung" / f"{d['id']}.json"
     if not cache.exists():
@@ -98,12 +136,15 @@ def werte_rechnen(cfg, con, d) -> tuple[list, bool]:
     datum = d["felder"].get("datum")
     h = hashlib.sha256(cache.read_bytes())
     h.update(json.dumps([WERTE_VERSION, datum, sorted(korr.items())]).encode())
+    if kenn:  # ohne Stammdaten bleibt die Eingabe wie bisher
+        h.update(json.dumps([WERTE_VERSION_STAMM, sorted(kenn.items())], ensure_ascii=False).encode())
     eingabe = h.hexdigest()
     alt = con.execute("SELECT eingabe, werte FROM dok_werte WHERE id=?", (d["id"],)).fetchone()
     if alt and alt["eingabe"] == eingabe:
         return json.loads(alt["werte"]), False
     lesung = json.loads(cache.read_text(encoding="utf-8"))
     ws = werte.dokument(lesung, d["id"], korr, datum)
+    stamm_abgleichen(ws, kenn or {})
     con.execute("INSERT OR REPLACE INTO dok_werte VALUES (?,?,?,?,NULL)",
                 (d["id"], eingabe, json.dumps(ws, ensure_ascii=False), sum(bool(w.get("pruefen")) for w in ws)))
     return ws, True
@@ -161,7 +202,40 @@ def entscheidungen_bereinigen(con) -> int:
     return n
 
 
-def aliase_bilden(con, docs, iban_je_dok):
+def stamm_info(e, alle: dict) -> dict:
+    """Was Modul 3a und der Graph von einem Stammdaten-Eintrag brauchen (Spalte akteure.stamm)."""
+    zu = alle.get(e["gehoert_zu"])
+    return {"eintrag": e["id"], "bezug": e["bezug"], "gehoert_zu": stammdaten.akteur_id(zu) if zu else None,
+            "organisation": e["organisation"], "kennungen": stammdaten.kennungen(e),
+            "woerter": stammdaten.bezugswoerter(e), "beschreibung": stammdaten.beschreibung(e, alle),
+            "von": e["von"], "bis": e["bis"]}
+
+
+def stamm_dokumente(con, docs, alle_werte, stamm) -> dict:
+    """{dok: {eintrag_id}}: Dokumente, in denen eine Kennung eines Eintrags vorkommt – als erkannter Wert
+    (Modul 2) oder wörtlich im Volltext von Modul 3a (z. B. Kennzeichen, die kein Wert sind)."""
+    erg = {}
+    for d in docs:
+        for w in alle_werte.get(d["id"], []):
+            if w.get("stamm"):
+                erg.setdefault(d["id"], set()).add(w["stamm"])
+    hat_fts = con.execute("SELECT 1 FROM sqlite_master WHERE name='chunks_fts'").fetchone()
+    if hat_fts:
+        ids = {d["id"] for d in docs}
+        for e in stamm:
+            for roh in e["kennungen"]:
+                toks = re.findall(r"[A-Za-z0-9]+", aliase._ascii(roh))
+                if len(stammdaten.kennung_norm(roh)) < stammdaten.MIN_KENNUNG:
+                    continue
+                q = " OR ".join(dict.fromkeys(f'"{x}"' for x in (" ".join(toks), "".join(toks))))
+                for (dok,) in con.execute("SELECT DISTINCT c.dok FROM chunks_fts f JOIN chunks c ON c.id=f.rowid "
+                                          "WHERE chunks_fts MATCH ?", (q,)):
+                    if dok in ids:
+                        erg.setdefault(dok, set()).add(e["id"])
+    return erg
+
+
+def aliase_bilden(con, docs, iban_je_dok, stamm=None, stamm_je_dok=None):
     nenn = {}
     for d in docs:
         liste = []
@@ -170,14 +244,18 @@ def aliase_bilden(con, docs, iban_je_dok):
         nenn[d["id"]] = liste
     entscheidungen_bereinigen(con)  # auch für Entscheidungen, die vor diesem Fix gespeichert wurden
     ents = [tuple(r) for r in con.execute("SELECT a, b, entscheidung FROM alias_entscheidungen")]
-    akteure, zuordnung, vorschlaege = aliase.bilden(nenn, ents, iban_je_dok)
+    stamm = stamm or []
+    akteure, zuordnung, vorschlaege = aliase.bilden(nenn, ents, iban_je_dok, stamm)
+    eintraege = {e["id"]: e for e in stamm}
     con.execute("DELETE FROM akteure")
     con.execute("DELETE FROM dok_akteure")
     con.execute("DELETE FROM alias_vorschlaege")
     for aid, a in akteure.items():
-        con.execute("INSERT INTO akteure VALUES (?,?,?,?,?,?)",
+        info = stamm_info(eintraege[a["eintrag"]], eintraege) if a.get("eintrag") else None
+        con.execute("INSERT INTO akteure VALUES (?,?,?,?,?,?,?)",
                     (aid, a["art"], a["name"], json.dumps(a["aliase"], ensure_ascii=False),
-                     json.dumps(a["domains"]), json.dumps(a["schluessel"], ensure_ascii=False)))
+                     json.dumps(a["domains"]), json.dumps(a["schluessel"], ensure_ascii=False),
+                     json.dumps(info, ensure_ascii=False) if info else None))
     je_dok = {}
     for dok, liste in nenn.items():
         je_dok[dok] = []
@@ -186,6 +264,11 @@ def aliase_bilden(con, docs, iban_je_dok):
             if (rolle, aid) not in je_dok[dok]:
                 je_dok[dok].append((rolle, aid))
                 con.execute("INSERT OR IGNORE INTO dok_akteure VALUES (?,?,?)", (dok, rolle, aid))
+        for eid in sorted((stamm_je_dok or {}).get(dok, ())):  # über eine Kennung verknüpft
+            aid = stammdaten.akteur_id(eintraege[eid])
+            if aid not in {a for _, a in je_dok[dok]}:
+                je_dok[dok].append(("betrifft", aid))
+                con.execute("INSERT OR IGNORE INTO dok_akteure VALUES (?,?,?)", (dok, "betrifft", aid))
     con.executemany("INSERT OR REPLACE INTO alias_vorschlaege VALUES (?,?,?,?)", vorschlaege)
     con.commit()
     return akteure, je_dok, len(vorschlaege)
@@ -254,7 +337,7 @@ def md_ergaenzen(cfg, d, ws, beteiligte, akteure) -> bool:
 
     teil = ["", "# Werte", ""]
     if beteiligte:
-        rollen = {"absender": "Absender", "empfaenger": "Empfänger"}
+        rollen = {"absender": "Absender", "empfaenger": "Empfänger", "betrifft": "betrifft"}
         teil.append(" · ".join(f"{rollen[r]}: [{akteure[aid]['name'].replace(']', ')')}]"
                                f"({rel_link(ordner, cfg.ablage / AKTEURE / (aid + '.md'))})"
                                for r, aid in beteiligte))
@@ -296,6 +379,7 @@ def akteur_seiten(cfg, akteure, docs, je_dok) -> int:
     for aid, a in akteure.items():
         pfad = wurzel / (aid + ".md")
         alt_fm, notizen = _bestehend(pfad)
+        info = a.get("stamm_info")
         fm = {"type": a["art"], "title": a["name"],
               "description": f"{a['art']} mit {len(a['aliase'])} Schreibweise"
                              f"{'' if len(a['aliase']) == 1 else 'n'} in {len(je_akteur.get(aid, []))} Dokumenten.",
@@ -303,17 +387,26 @@ def akteur_seiten(cfg, akteure, docs, je_dok) -> int:
               "x-doku-aliase": a["aliase"]}
         if a["domains"]:
             fm["x-doku-domains"] = a["domains"]
+        if info:
+            fm["x-doku-stammdaten"] = {k: v for k, v in info.items() if k in ("bezug", "gehoert_zu", "von", "bis") and v}
         for k, v in alt_fm.items():  # fremde Schlüssel erhalten (OKF)
             if k not in fm and k not in ("generated",):
                 fm[k] = v
-        zeilen = [f"# {a['name']}", "", "## Schreibweisen", ""] + [f"* {s}" for s in a["aliase"]]
+        zeilen = [f"# {a['name']}", ""]
+        if info:
+            zeilen += [f"*Aus den Stammdaten:* {info['beschreibung']}", ""]
+            if info["gehoert_zu"] in akteure:
+                zu = akteure[info["gehoert_zu"]]
+                zeilen += [f"Gehört zu: [{zu['name'].replace(']', ')')}]"
+                           f"({rel_link(pfad.parent, wurzel / (info['gehoert_zu'] + '.md'))})", ""]
+        zeilen += ["## Schreibweisen", ""] + [f"* {s}" for s in a["aliase"]]
         zeilen += ["", "## Dokumente", ""]
         for rolle, d in sorted(je_akteur.get(aid, []), key=lambda x: x[1]["felder"].get("datum") or "",
                                reverse=True):
             titel = (d["felder"].get("betreff") or Path(d["nas_pfad"]).stem).replace("]", ")")
             zeilen.append(f"* {d['felder'].get('datum') or 'ohne Datum'}: [{titel}]"
                           f"({rel_link(pfad.parent, cfg.ablage / d['md_pfad'])})"
-                          f" ({'Absender' if rolle == 'absender' else 'Empfänger'})")
+                          f" ({ROLLE[rolle]})")
         zeilen += ["", "# Notizen", "", notizen, ""]
         text = "---\n" + yaml.safe_dump(fm, sort_keys=False, allow_unicode=True, width=1000) + "---\n\n" \
             + "\n".join(zeilen)
@@ -327,10 +420,10 @@ def akteur_seiten(cfg, akteure, docs, je_dok) -> int:
             if p.name != "index.md" and rel not in akteure and not _bestehend(p)[1]:
                 p.unlink()
     idx = ["# Akteure", ""]
-    for art, ordner in (("Organisation", "organisationen"), ("Person", "personen")):
+    for art, ordner in stammdaten.ORDNER.items():
         liste = sorted(((aid, a) for aid, a in akteure.items() if a["art"] == art), key=lambda x: x[1]["name"].lower())
         if liste:
-            idx += [f"## {ordner.capitalize()}", ""]
+            idx += [f"## {ordner.capitalize().replace('ae', 'ä')}", ""]
             idx += [f"* [{a['name'].replace(']', ')')}]({quote(aid)}.md) - {len(je_akteur.get(aid, []))} Dokumente"
                     for aid, a in liste]
             idx.append("")
@@ -346,18 +439,31 @@ def akteur_seiten(cfg, akteure, docs, je_dok) -> int:
 def lauf(cfg, log=print) -> dict:
     """Modul 2 für alle abgelegten Dokumente. Werte kommen aus dem Cache, wenn sich nichts geändert hat."""
     con = verbinden(cfg.db_pfad)
+    try:
+        stamm = stammdaten.laden(cfg)
+    except stammdaten.StammdatenFehler as e:
+        log(f"Modul 2 übersprungen: {e}")
+        return {"fehler": str(e)}
+    kenn = stamm_kennungen(stamm)
     docs = _dokumente(con)
     zahlen = {"werte_neu": 0, "werte": 0, "werte_pruefen": 0, "dokumente_pruefen": 0, "akteure": 0,
               "vorschlaege": 0, "md_geaendert": 0, "akteur_seiten": 0}
     alle_werte, iban_je_dok = {}, {}
     for d in docs:
-        ws, neu = werte_rechnen(cfg, con, d)
+        ws, neu = werte_rechnen(cfg, con, d, kenn)
         zahlen["werte_neu"] += neu
         alle_werte[d["id"]] = ws
         iban_je_dok[d["id"]] = {w["wert"] for w in ws if w["art"] == "iban" and w.get("wert") and not w.get("pruefen")}
     con.commit()
-    akteure, je_dok, zahlen["vorschlaege"] = aliase_bilden(con, docs, iban_je_dok)
+    stamm_je_dok = stamm_dokumente(con, docs, alle_werte, stamm)
+    akteure, je_dok, zahlen["vorschlaege"] = aliase_bilden(con, docs, iban_je_dok, stamm, stamm_je_dok)
     zahlen["akteure"] = len(akteure)
+    zahlen["stammdaten"] = len(stamm)
+    zahlen["stamm_dokumente"] = len(stamm_je_dok)
+    eintraege = {e["id"]: e for e in stamm}
+    for a in akteure.values():
+        if a.get("eintrag"):
+            a["stamm_info"] = stamm_info(eintraege[a["eintrag"]], eintraege)
     for d in docs:
         ws = alle_werte[d["id"]]
         zahlen["werte"] += len(ws)

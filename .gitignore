@@ -14,3 +14,7 @@ __pycache__/
 doku.sqlite*
 arbeit/
 Ablage/
+
+# Stammdaten (persönlich) gehören nicht ins Repo
+stammdaten.toml
+stammdaten.toml.part

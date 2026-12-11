@@ -143,12 +143,33 @@ class _Gruppen:
         return True
 
 
-def bilden(nennungen_je_dok: dict, entscheidungen: list[tuple], iban_je_dok: dict | None = None):
-    """nennungen_je_dok = {dok_id: [(rolle, nennung), …]}; entscheidungen = [(a, b, 'zusammen'|'getrennt'|'allein')].
+def stamm_schluessel(e: dict) -> list[str]:
+    """Schlüssel, unter denen ein Stammdaten-Eintrag (Person/Organisation) in Absender/Empfänger vorkommen kann.
+    Der erste ist der Hauptschlüssel. Orte, Fahrzeuge und Verträge haben einen eigenen Schlüssel „§…“, der in
+    Dokumenten nie vorkommt."""
+    if e["art"] not in ("Person", "Organisation"):
+        return [f"§{e['art'].lower()}:{e['id']}"]
+    person = e["art"] == "Person"
+    ks = [schluessel(e["name"], person)]
+    for n in [e["name"], *e["schreibweisen"]]:
+        if "@" in n:
+            ks.append(n.strip().lower())
+        elif " " not in n.strip() and re.fullmatch(r"[\w.-]+\.[a-z]{2,}", n.strip().lower()):
+            ks.append(schluessel(domain(n).rsplit(".", 1)[0]))
+        else:
+            ks += [schluessel(n, person), schluessel(n, not person)]
+    return [k for k in dict.fromkeys(ks) if k]
+
+
+def bilden(nennungen_je_dok: dict, entscheidungen: list[tuple], iban_je_dok: dict | None = None,
+           stamm: list[dict] | None = None):
+    """nennungen_je_dok = {dok_id: [(rolle, nennung), …]}; entscheidungen = [(a, b, 'zusammen'|'getrennt'|'allein')];
+    stamm = Einträge aus den Stammdaten (gesetzte Wahrheit, gehen vor Regeln und Entscheidungen).
     Gibt (akteure, zuordnung, vorschlaege) zurück:
-      akteure     = {akteur_id: {art, name, aliase[], domains[], schluessel[]}}
+      akteure     = {akteur_id: {art, name, aliase[], domains[], schluessel[], stamm?}}
       zuordnung   = {schluessel: akteur_id}
       vorschlaege = [(schluessel_a, schluessel_b, grund, punkte)] – noch nicht entschiedene Paare."""
+    stamm = stamm or []
     zusammen = [(a, b) for a, b, e in entscheidungen if e == "zusammen"]
     getrennt = [(a, b) for a, b, e in entscheidungen if e == "getrennt"]
     allein = {a for a, _, e in entscheidungen if e == "allein"}
@@ -163,10 +184,24 @@ def bilden(nennungen_je_dok: dict, entscheidungen: list[tuple], iban_je_dok: dic
             arten[n["schluessel"]][n["art"]] += 1
             if n.get("domain"):
                 doms[n["schluessel"]].add(n["domain"])
+    # Stammdaten: Hauptschlüssel immer anlegen (Akteur auch ohne Dokument), weitere nur, wenn sie vorkommen
+    stamm_ks = {}
+    for e in stamm:
+        ks = stamm_schluessel(e)
+        namen[ks[0]][e["name"]] += 0
+        arten[ks[0]][e["art"]] += 0
+        stamm_ks[e["id"]] = [ks[0]] + [k for k in ks[1:] if k in namen]
+    fest = {k for ks in stamm_ks.values() for k in ks}
+    allein -= fest  # eine Schreibweise aus den Stammdaten lässt sich nicht abtrennen
     keys = sorted(namen)
     g = _Gruppen(getrennt, allein)
     for k in keys:
         g.finden(k)
+    haupt = [ks[0] for ks in stamm_ks.values()]
+    getrennt += [(a, b) for i, a in enumerate(haupt) for b in haupt[i + 1:]]  # zwei Einträge nie zusammen
+    for ks in stamm_ks.values():
+        for k in ks[1:]:
+            g.vereinen(ks[0], k, manuell=True)
     for a, b in zusammen:
         if a in namen and b in namen and a not in allein and b not in allein:  # abgetrennt bleibt abgetrennt
             g.vereinen(a, b, manuell=True)
@@ -217,11 +252,11 @@ def bilden(nennungen_je_dok: dict, entscheidungen: list[tuple], iban_je_dok: dic
 
     # Domain einer Mail-Organisation im Namen einer Brief-Organisation ("huk-coburg.de" ~ "HUK-COBURG")
     for d, ks in je_domain.items():
-        stamm = schluessel(d.rsplit(".", 1)[0])
-        if len(stamm) < 4:
+        dom_stamm = schluessel(d.rsplit(".", 1)[0])
+        if len(dom_stamm) < 4:
             continue
         for k in keys:
-            if art(k) == "Organisation" and not doms[k] and (k == stamm or k.startswith(stamm + " ")):
+            if art(k) == "Organisation" and not doms[k] and (k == dom_stamm or k.startswith(dom_stamm + " ")):
                 if k == stamm:
                     g.vereinen(ks[0], k)
                 else:
@@ -246,6 +281,9 @@ def bilden(nennungen_je_dok: dict, entscheidungen: list[tuple], iban_je_dok: dic
     for k in keys:
         gruppen[g.finden(k)].append(k)
     akteure, zuordnung, belegt = {}, {}, Counter()
+    eintrag_von = {g.finden(ks[0]): e for e in stamm for ks in [stamm_ks[e["id"]]]}
+    from .stammdaten import akteur_id as stamm_id
+    reserviert = {stamm_id(e) for e in stamm}
     for ks in sorted(gruppen.values(), key=lambda ks: (-sum(sum(namen[k].values()) for k in ks), ks)):
         alle = Counter()
         for k in ks:
@@ -259,12 +297,22 @@ def bilden(nennungen_je_dok: dict, entscheidungen: list[tuple], iban_je_dok: dic
                                                     bool(set(_ascii(kv[0]).split()) & GENERISCH),
                                                     -len(kv[0]), kv[0]))[0][0]
         a_art = art_g.most_common(1)[0][0]
-        basis = _slug(name) or "unbekannt"
-        belegt[basis] += 1
-        akteur_id = ("personen/" if a_art == "Person" else "organisationen/") + \
-            (basis if belegt[basis] == 1 else f"{basis}-{belegt[basis]}")
+        e = eintrag_von.get(g.finden(ks[0]))
+        if e:  # Stammdaten: Name, Art und ID stehen fest
+            name, a_art, akteur_id = e["name"], e["art"], stamm_id(e)
+            alle.update({s: 0 for s in [e["name"], *e["schreibweisen"]] if s not in alle})
+        else:
+            basis = _slug(name) or "unbekannt"
+            while True:
+                belegt[basis] += 1
+                akteur_id = ("personen/" if a_art == "Person" else "organisationen/") + \
+                    (basis if belegt[basis] == 1 else f"{basis}-{belegt[basis]}")
+                if akteur_id not in reserviert:
+                    break
         akteure[akteur_id] = {"art": a_art, "name": name, "aliase": sorted(alle), "domains": domains,
                               "schluessel": sorted(ks)}
+        if e:
+            akteure[akteur_id]["eintrag"] = e["id"]
         for k in ks:
             zuordnung[k] = akteur_id
 

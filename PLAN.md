@@ -388,6 +388,15 @@ Werkzeuge: Regeln und kleine Bibliotheken (`dateparser`, `babel`, Regex, IBAN-Pr
 
 **Ergebnis von Modul 2:** normalisierte Werte und Aliase.
 
+### Stammdaten (Wissensmanifest)
+
+Eine von dir gepflegte Datei mit grundsätzlichen Beziehungen, die als gesetzte Wahrheit gilt: du, Ehefrau, Kinder, Wohnorte (auch frühere), Fahrzeuge mit Kennzeichen, Verträge mit Versicherungs- oder Kundennummer. Format: TOML in `~/doku/stammdaten.toml` (wie `config.toml` und `themen.toml`, nicht im Git), je Eintrag `[[eintrag]]` mit `art` (Person, Organisation, Ort, Fahrzeug, Vertrag), `name`, `bezug`, `gehoert_zu`, `organisation`, `schreibweisen`, `kennungen`, `von`, `bis`, `notiz`. Bearbeiten im Reiter „Einstellungen“.
+
+- **Modul 2:** Einträge gehen allen Regeln und Alias-Entscheidungen vor (feste Gruppe, fester Name, nie zwei Einträge zusammen). Kennungen verknüpfen Dokumente mit dem Eintrag; fast gleiche Kennungen → „Prüfen“.
+- **Modul 3a:** Bezugswörter und Kennungen bestimmen den Akteur einer Beziehung; verknüpfte Einträge stehen als Kontext im Prompt. Das LLM leitet aus den Stammdaten nichts ab, jede Beziehung braucht weiter einen wörtlichen Beleg. Widersprüche zu „gehört zu“ → „Prüfen“.
+- **Graph:** Einträge sind Basis-Knoten, „gehört zu“ feste Linien.
+- **Neulauf nach Änderung:** Modul 2 und die Zuordnung sofort, Modul 3a nur für Dokumente mit geändertem Prompt (Anzahl wird angezeigt).
+
 ### Modul 3 – Verarbeitung: Chunks, Embeddings, Beziehungen, Themen-Wiki
 
 Modul 3 hat zwei Teile, die nebeneinander stehen: **3a exakte Suche** (Chunks, Embeddings, Beziehungen mit Belegen) und **3b Themen-Wiki**. 3a ist die Grundlage und kommt zuerst; 3b baut darauf auf und kann jederzeit abgeschaltet oder komplett neu erzeugt werden.
@@ -505,6 +514,12 @@ Das Modell bleibt in jedem Fall über `config.toml` austauschbar (`base_url` + `
 | Nr. | Frage | Entscheidung |
 |---|---|---|
 | 15 | Kensaku | Ja, als optionale, parallele Schnellsuche über `~/doku/Ablage` auf dem Laptop (nur lesend). Ersetzt weder Modul 1 noch Modul 3 (keine Felder, keine Prüfen-Liste, keine Beziehungen, kein Wiki). Deutsche OCR und Betrieb ohne Desktop sind im README nicht belegt und werden vor der Nutzung kurz getestet (Abschnitt 11, „Später“). |
+
+**Beantwortet am 11.12.2026**
+
+| Nr. | Frage | Entscheidung |
+|---|---|---|
+| 16 | Wissensmanifest | Ja: Stammdaten als TOML in `~/doku/stammdaten.toml` (nicht im Git), Reiter „Einstellungen“, Einbindung in Modul 2, 3a und Graph (Abschnitt 11, „Stammdaten“). |
 
 **Noch offen**
 

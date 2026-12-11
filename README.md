@@ -29,6 +29,13 @@ ollama create doku-qwen3-4b -f Modelfile
 
 Idempotent und wiederaufnehmbar: Jedes Dokument wird einzeln gespeichert; neu bearbeitet wird nur, wenn sich Text, Kopf, Modell, Prompt oder Parameter ändern. Nach einem Abbruch (Laptop schläft, Strom weg) macht `doku index` dort weiter, wo es aufgehört hat. Ist der Server dreimal in Folge nicht erreichbar, bricht der Lauf ab. Es läuft immer nur ein Modul-3-Lauf (Sperre `arbeit/modul3.lock`); läuft schon einer, überspringt `doku lauf` Modul 3. Die Ausgabe enthält nur Anzahlen; die Zusammenfassung jedes Laufs steht in `arbeit/modul3.log`.
 
+**Stammdaten (Wissensmanifest)**, Reiter „Einstellungen“: feste Angaben, die als gesetzt gelten (du, Ehefrau, Kinder, Wohnorte, Fahrzeuge mit Kennzeichen, Verträge mit Nummern). Die Datei liegt in `~/doku/stammdaten.toml`, nicht im Repo (persönliche Daten, zusätzlich in `.gitignore`); Aufbau siehe `src/doku/stammdaten.py`, bearbeiten per Formular oder als TOML-Text. Wirkung:
+
+- Modul 2: Personen und Organisationen aus den Stammdaten werden fest zu einem Akteur mit diesem Namen zusammengeführt (auch Mail-Adressen und Namensvarianten aus „Schreibweisen“); zwei Einträge werden nie zusammengelegt. Orte, Fahrzeuge und Verträge werden eigene Akteur-Seiten (`akteure/orte|fahrzeuge|vertraege/`). Kommt eine Kennung als Wert oder wörtlich im Volltext vor, wird das Dokument mit dem Eintrag verknüpft (Rolle „betrifft“); eine fast gleiche Kennung kommt nach „Prüfen“ („weicht von den Stammdaten ab“).
+- Modul 3a: Bezugswörter („meine Frau“, „unser Auto“, aus dem Bezug oder den Schreibweisen) und Kennungen ordnen Beziehungen dem Eintrag zu, ohne LLM. Über eine Kennung verknüpfte Einträge stehen mit kurzer Beschreibung als bekannte Beteiligte im Prompt. Widerspricht eine belegte Beziehung „gehört zu“ den Stammdaten, kommt sie nach „Prüfen“. Aus den Stammdaten entstehen keine Beziehungen ohne Beleg.
+- Graph: Einträge sind Basis-Knoten (Raute, dicker Rand), „gehört zu“ eine gestrichelte Linie mit dem Bezug.
+- Was nach einer Änderung neu läuft: Modul 2 und die Zuordnung der Beziehungen sofort beim Speichern (1–20 s, länger nur, wenn sich Kennungen ändern). Modul 3a wertet nur die Dokumente neu aus, deren Prompt sich geändert hat (die mit einer Kennung verknüpft sind); die Zahl steht nach dem Speichern auf der Seite, ausgeführt wird es beim nächsten `doku lauf` oder mit `doku index --nur beziehungen`.
+
 Langer Lauf unabhängig von der Sitzung und mit wachgehaltenem Laptop (auch bei zugeklapptem Deckel):
 
 ```bash

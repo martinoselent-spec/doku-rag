@@ -10,7 +10,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import config, db, modul2, modul3
+from . import config, db, modul2, modul3, stammdaten
 from .beziehungen import RELATION_TEXT
 from .lauf import indizes_neu, lauf, verarbeiten
 from .schreiben import log as log_schreiben
@@ -376,6 +376,96 @@ def graph_seite(request: Request):
 
 
 @app.get("/graph/daten")
-def graph_daten(akteur: str = "", thema: str = "", jahr: str = "", relation: str = "", sachen: str = ""):
+def graph_daten(akteur: str = "", thema: str = "", jahr: str = "", relation: str = "", sachen: str = "",
+                stamm: str = "1"):
     from . import graph
-    return graph.daten(_con(), akteur, thema, jahr, relation, {"1": True, "0": False}.get(sachen))
+    return graph.daten(_con(), akteur, thema, jahr, relation, {"1": True, "0": False}.get(sachen), stamm=stamm != "0")
+
+
+# ---------- Einstellungen: Stammdaten (Wissensmanifest) ----------
+
+def _einstellungen(request, fehler="", entwurf=None, text=None):
+    try:
+        eintraege, ladefehler = stammdaten.laden(cfg), ""
+    except stammdaten.StammdatenFehler as e:
+        eintraege, ladefehler = [], str(e)
+    q = request.query_params
+    bearbeiten = entwurf or next((e for e in eintraege if e["id"] == q.get("bearbeiten")), None)
+    con = _con()
+    dok_n = {r["akteur"]: r["n"] for r in con.execute(
+        "SELECT akteur, COUNT(DISTINCT dok) n FROM dok_akteure GROUP BY akteur")}
+    for e in eintraege:
+        e["akteur"] = stammdaten.akteur_id(e)
+        e["dokumente"] = dok_n.get(e["akteur"], 0)
+    pfad = stammdaten.pfad(cfg)
+    return vorlagen.TemplateResponse(request, "einstellungen.html", {
+        "reiter": "einstellungen", "eintraege": eintraege, "e": bearbeiten, "arten": stammdaten.ARTEN,
+        "alt_id": entwurf.get("alt_id", "") if entwurf else (bearbeiten["id"] if bearbeiten else ""),
+        "fehler": fehler or ladefehler, "pfad": str(pfad), "gespeichert": q.get("gespeichert"),
+        "veraltet": q.get("veraltet"), "akteure_neu": q.get("zugeordnet"),
+        "text": text if text is not None else (pfad.read_text(encoding="utf-8") if pfad.exists() else
+                                               stammdaten.text([])),
+        "namen": {e["id"]: e["name"] for e in eintraege}})
+
+
+def _stamm_anwenden() -> str:
+    """Nach jeder Änderung: Modul 2 und Akteur-Zuordnung sofort, dann zählen, was Modul 3a neu auswerten müsste."""
+    con = _con()
+    vorher = {r[0]: r[1:] for r in con.execute("SELECT id, subjekt_akteur, objekt_akteur, status FROM beziehungen")}
+    _modul2(cfg)
+    indizes_neu(cfg, con)
+    nachher = {r[0]: r[1:] for r in con.execute("SELECT id, subjekt_akteur, objekt_akteur, status FROM beziehungen")}
+    geaendert = sum(nachher.get(k) != v for k, v in vorher.items())
+    return f"/einstellungen?gespeichert=1&veraltet={modul3.veraltet(cfg, con)}&zugeordnet={geaendert}"
+
+
+@app.get("/einstellungen")
+def einstellungen_seite(request: Request):
+    return _einstellungen(request)
+
+
+@app.post("/einstellungen/eintrag")
+def eintrag_speichern(request: Request, alt_id: str = Form(""), id: str = Form(""), art: str = Form(...),
+                      name: str = Form(""), bezug: str = Form(""), gehoert_zu: str = Form(""),
+                      organisation: str = Form(""), schreibweisen: str = Form(""), kennungen: str = Form(""),
+                      von: str = Form(""), bis: str = Form(""), notiz: str = Form("")):
+    entwurf = {"id": id or alt_id, "art": art, "name": name, "bezug": bezug, "gehoert_zu": gehoert_zu,
+               "organisation": organisation, "schreibweisen": schreibweisen, "kennungen": kennungen, "von": von,
+               "bis": bis, "notiz": notiz}
+    try:
+        eintraege = stammdaten.laden(cfg)
+        if alt_id:
+            i = next(i for i, e in enumerate(eintraege) if e["id"] == alt_id)
+            eintraege[i] = entwurf
+            neu_id = stammdaten.eintrag_id(entwurf)
+            for e in eintraege:  # Verweise auf eine geänderte ID mitnehmen
+                if e.get("gehoert_zu") == alt_id:
+                    e["gehoert_zu"] = neu_id
+        else:
+            eintraege.append(entwurf)
+        stammdaten.speichern(cfg, eintraege)
+    except (stammdaten.StammdatenFehler, StopIteration) as e:
+        return _einstellungen(request, str(e) or "Eintrag nicht gefunden", entwurf | {"alt_id": alt_id})
+    return RedirectResponse(_stamm_anwenden(), 303)
+
+
+@app.post("/einstellungen/loeschen")
+def eintrag_loeschen(id: str = Form(...)):
+    eintraege = [e for e in stammdaten.laden(cfg) if e["id"] != id]
+    for e in eintraege:
+        if e["gehoert_zu"] == id:
+            e["gehoert_zu"] = ""
+    stammdaten.speichern(cfg, eintraege)
+    return RedirectResponse(_stamm_anwenden(), 303)
+
+
+@app.post("/einstellungen/text")
+def stammdaten_text(request: Request, text: str = Form(...)):
+    try:
+        eintraege = stammdaten.pruefen(tomllib.loads(text).get("eintrag", []))
+    except tomllib.TOMLDecodeError as e:
+        return _einstellungen(request, f"Kein gültiges TOML: {e}", text=text)
+    except stammdaten.StammdatenFehler as e:
+        return _einstellungen(request, str(e), text=text)
+    stammdaten.speichern(cfg, eintraege)
+    return RedirectResponse(_stamm_anwenden(), 303)

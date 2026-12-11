@@ -5,20 +5,28 @@
 <select name="jahr"><option value="">alle Jahre</option>{% for j in jahre %}<option>{{ j }}</option>{% endfor %}</select>
 <select name="relation"><option value="">alle Beziehungen</option>{% for r in relationen %}<option value="{{ r }}">{{ relation_text.get(r, r) }}</option>{% endfor %}</select>
 <label><input type="checkbox" name="sachen" value="1"> auch Verträge, Fristen, Forderungen</label>
+<label><input type="checkbox" name="stamm" value="1" checked> Stammdaten</label>
 <span id="info" class="muted"></span>
 </form>
-<div style="display:flex;gap:12px;align-items:stretch">
-<div id="netz" style="flex:1;height:75vh;background:var(--panel);border:1px solid var(--border);border-radius:8px"></div>
-<aside id="panel" style="width:360px;max-height:75vh;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px">
+<style>
+#graphbox{display:flex;gap:12px;align-items:stretch}
+#netz{flex:1;min-width:0;height:75vh;background:var(--panel);border:1px solid var(--border);border-radius:8px}
+#panel{width:360px;flex:none;max-height:75vh;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px}
+@media (max-width:800px){ #graphbox{flex-direction:column}#netz{flex:none;width:100%;height:65vh}#panel{width:auto;max-height:none}}
+</style>
+<div id="graphbox">
+<div id="netz"></div>
+<aside id="panel">
 <p class="muted">Knoten oder Linie anklicken. Doppelklick auf einen Akteur zeigt nur dessen Beziehungen.<br>
-Grün: Organisation, Blau: Person, Grau: Vertrag/Frist/Forderung. Linienstärke: Anzahl der Belege.</p></aside>
+Grün: Organisation, Blau: Person, Grau: Vertrag/Frist/Forderung. Linienstärke: Anzahl der Belege.<br>
+Dicker Rand: Eintrag aus den Stammdaten (Reiter Einstellungen); gestrichelt: feste Beziehung aus den Stammdaten.</p></aside>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.9/standalone/umd/vis-network.min.js"></script>
 <script>
 const RT = {{ relation_text|tojson }};
 const form = document.getElementById('filter'), panel = document.getElementById('panel'), info = document.getElementById('info');
 const css = getComputedStyle(document.documentElement), farbe = n => css.getPropertyValue(n).trim();
-const FARBE = {Organisation: '#059669', Person: '#2563eb', Sache: '#9ca3af'};
+const FARBE = {Organisation: '#059669', Person: '#2563eb', Sache: '#9ca3af', Ort: '#d97706', Fahrzeug: '#7c3aed', Vertrag: '#db2777'};
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 let netz, kanten = {}, knoten = {};
 const p0 = new URLSearchParams(location.search);
@@ -27,7 +35,8 @@ for (const el of form.elements) if (p0.has(el.name)) el.type === 'checkbox' ? el
 function params() {
   const p = new URLSearchParams();
   for (const el of form.elements) {
-    if (el.type === 'checkbox') { if (form.akteur.value || el.checked) p.set(el.name, el.checked ? '1' : '0'); }
+    if (el.name === 'stamm') { if (!el.checked) p.set('stamm', '0'); }
+    else if (el.type === 'checkbox') { if (form.akteur.value || el.checked) p.set(el.name, el.checked ? '1' : '0'); }
     else if (el.name && el.value) p.set(el.name, el.value);
   }
   return p;
@@ -40,11 +49,15 @@ async function laden() {
   knoten = Object.fromEntries(d.knoten.map(k => [k.id, k]));
   kanten = {};
   const max = Math.max(1, ...d.kanten.map(k => k.n));
-  const nodes = d.knoten.map(k => ({id: k.id, label: k.label, value: k.n, shape: k.art === 'Sache' ? 'box' : 'dot',
-    color: FARBE[k.art] || FARBE.Sache, font: {color: farbe('--text'), size: k.art === 'Sache' ? 11 : 14}}));
+  const nodes = d.knoten.map(k => ({id: k.id, label: k.label, value: Math.max(k.n, k.stamm ? 3 : 0),
+    shape: k.art === 'Sache' ? 'box' : k.stamm ? 'diamond' : 'dot', borderWidth: k.stamm ? 4 : 1,
+    color: {background: FARBE[k.art] || FARBE.Sache, border: k.stamm ? farbe('--text') : FARBE[k.art] || FARBE.Sache},
+    font: {color: farbe('--text'), size: k.art === 'Sache' ? 11 : 14}}));
+  const name = k => k.relation === 'stamm' ? k.bezug : (RT[k.relation] || k.relation);
   const edges = d.kanten.map((k, i) => { kanten[i] = k; return {id: i, from: k.from, to: k.to, arrows: 'to',
-    width: 1 + 5 * k.n / max, title: `${RT[k.relation] || k.relation} (${k.n})`,
-    label: d.kanten.length <= 60 ? (RT[k.relation] || k.relation) : undefined,
+    width: k.relation === 'stamm' ? 2 : 1 + 5 * k.n / max, dashes: k.relation === 'stamm',
+    title: k.relation === 'stamm' ? `${k.bezug} (Stammdaten)` : `${name(k)} (${k.n})`,
+    label: d.kanten.length <= 60 || k.relation === 'stamm' ? name(k) : undefined,
     font: {size: 10, color: farbe('--muted'), strokeWidth: 0}, color: {color: farbe('--muted'), opacity: 0.45, highlight: farbe('--accent'), hover: farbe('--accent')}}; });
   info.textContent = `${d.knoten.length} Knoten, ${d.kanten.length} Linien, ${d.beziehungen} Beziehungen` +
     (d.gekuerzt ? ` (${d.gekuerzt} seltenere Linien ausgeblendet, bitte filtern)` : '');
@@ -54,6 +67,8 @@ async function laden() {
     interaction: {hover: true, tooltipDelay: 150}};
   if (netz) netz.destroy();
   netz = new vis.Network(document.getElementById('netz'), daten, opt);
+  netz.on('stabilizationProgress', e => { info.dataset.t ??= info.textContent; info.textContent = `ordnet an … ${Math.round(100 * e.iterations / e.total)} %`; });
+  netz.once('stabilizationIterationsDone', () => { if (info.dataset.t) { info.textContent = info.dataset.t; delete info.dataset.t; } });
   netz.on('click', e => e.nodes.length ? zeigeKnoten(e.nodes[0]) : e.edges.length && zeigeKante(e.edges[0]));
   netz.on('doubleClick', e => { const k = knoten[e.nodes[0]]; if (k && k.akteur) { form.akteur.value = k.akteur; laden(); } });
 }
@@ -61,21 +76,30 @@ function zeigeKnoten(id) {
   const k = knoten[id];
   const linien = Object.values(kanten).filter(x => x.from === id || x.to === id).sort((a, b) => b.n - a.n);
   let h = `<h3 style="margin-top:0">${esc(k.label)}</h3><p class="muted">${esc(k.art)} · ${k.n} Beziehungen</p>`;
+  if (k.stamm) h += `<p>Stammdaten: ${esc(k.stamm)} · <a href="/einstellungen">bearbeiten</a></p>`;
   if (k.akteur) h += `<p><a href="#" onclick="form.akteur.value='${esc(k.akteur)}';laden();return false">nur diesen Akteur zeigen</a> · <a href="/aliase?q=${encodeURIComponent(k.label)}">Akteur und Aliase</a></p>`;
   h += '<ul style="padding-left:18px">' + linien.slice(0, 40).map(x => {
     const andere = knoten[x.from === id ? x.to : x.from];
-    return `<li>${x.from === id ? '' : esc(andere.label) + ' '}<b>${esc(RT[x.relation] || x.relation)}</b>${x.from === id ? ' ' + esc(andere.label) : ''} (${x.n})</li>`;
+    const rel = x.relation === 'stamm' ? x.bezug + ' von' : (RT[x.relation] || x.relation);
+    return `<li>${x.from === id ? '' : esc(andere.label) + ' '}<b>${esc(rel)}</b>${x.from === id ? ' ' + esc(andere.label) : ''} ${x.relation === 'stamm' ? '(Stammdaten)' : `(${x.n})`}</li>`;
   }).join('') + '</ul>';
   panel.innerHTML = h;
+  zumPanel();
 }
 function zeigeKante(i) {
   const k = kanten[i];
+  if (k.relation === 'stamm') {
+    panel.innerHTML = `<h3 style="margin-top:0">${esc(knoten[k.from].label)} <span class="muted">${esc(k.bezug)} von</span> ${esc(knoten[k.to].label)}</h3><p class="muted">Feste Angabe aus den Stammdaten, ohne Beleg. <a href="/einstellungen">Bearbeiten</a></p>`;
+    return zumPanel();
+  }
   let h = `<h3 style="margin-top:0">${esc(knoten[k.from].label)} <span class="muted">${esc(RT[k.relation] || k.relation)}</span> ${esc(knoten[k.to].label)}</h3>`;
   h += `<p class="muted">${k.n} Beleg${k.n === 1 ? '' : 'e'}${k.n > k.belege.length ? `, die ersten ${k.belege.length}` : ''}</p>`;
   h += k.belege.map(b => `<p><a href="/dok/${esc(b.dok)}#beziehungen">${esc(b.datum || 'ohne Datum')} · ${esc(b.betreff)}</a><br>
     <span class="muted">„${esc(b.beleg)}“${b.seite ? ' (S. ' + b.seite + ')' : ''}</span></p>`).join('');
   panel.innerHTML = h;
+  zumPanel();
 }
+function zumPanel() { if (matchMedia('(max-width:800px)').matches) panel.scrollIntoView({behavior: 'smooth'}); }
 form.addEventListener('change', laden);
 laden();
 </script>
