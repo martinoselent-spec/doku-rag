@@ -1,0 +1,91 @@
+{% extends "base.html" %}{% block inhalt %}
+<style>
+.raster{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:900px){.raster{grid-template-columns:1fr}}
+.karte{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:12px}
+.karte h3{margin:0 0 8px}
+.feld{display:flex;flex-direction:column;gap:2px;margin-bottom:8px}.feld span{font-size:12px;color:var(--muted)}
+.feld input,.feld select,.feld textarea{width:100%}
+.zwei{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.hinweis{background:var(--okbg);color:var(--ok);padding:8px 12px;border-radius:8px;margin-bottom:12px}
+.fehler{background:var(--redbg);color:var(--red);padding:8px 12px;border-radius:8px;margin-bottom:12px}
+td form{display:inline}
+.klein{font-size:12px}
+</style>
+<h2 style="margin-top:0">Stammdaten (Wissensmanifest)</h2>
+<p class="muted">Feste Angaben, die als gesetzt gelten: du, Familie, Wohnorte, Fahrzeuge, Verträge. Sie werden nie aus Dokumenten
+geändert. Abweichungen in Dokumenten (z. B. eine fast gleiche Vertragsnummer) kommen nach „Prüfen“.
+Datei: <code>{{ pfad }}</code> (liegt nicht im Git).</p>
+
+{% if fehler %}<div class="fehler">{{ fehler }}</div>{% endif %}
+{% if gespeichert %}<div class="hinweis">Gespeichert. Modul 2 (Aliase, Akteur-Seiten, Kennungen) ist schon neu gelaufen{% if akteure_neu %},
+{{ akteure_neu }} Beziehungen wurden neu zugeordnet{% endif %}.
+{% if veraltet and veraltet != '0' %}<br><b>{{ veraltet }} Dokumente</b> bekommen beim nächsten Lauf von Modul 3a neue Stammdaten im Prompt und werden
+neu ausgewertet (Knopf „Lauf starten“ auf der Dokumente-Seite oder <code>uv run doku index --nur beziehungen</code>, etwa 40 s je Dokument).
+{% else %}<br>Modul 3a muss nichts neu auswerten.{% endif %}</div>{% endif %}
+
+<div class="raster">
+<div class="karte">
+<h3>Einträge ({{ eintraege|length }})</h3>
+{% if eintraege %}
+<table>
+<tr><th>Name</th><th>Art</th><th>Bezug</th><th>Kennungen</th><th>Dok.</th><th></th></tr>
+{% for x in eintraege %}
+<tr>
+<td><b>{{ x.name }}</b>{% if x.schreibweisen %}<br><span class="muted klein">{{ x.schreibweisen|join(', ') }}</span>{% endif %}</td>
+<td>{{ x.art }}</td>
+<td>{{ x.bezug }}{% if x.gehoert_zu %} <span class="muted">von {{ namen.get(x.gehoert_zu, x.gehoert_zu) }}</span>{% endif %}
+{% if x.organisation %}<br><span class="muted klein">bei {{ x.organisation }}</span>{% endif %}
+{% if x.von or x.bis %}<br><span class="muted klein">{{ x.von or '…' }} bis {{ x.bis or 'heute' }}</span>{% endif %}</td>
+<td class="klein">{{ x.kennungen|join(', ') }}</td>
+<td><a href="/aliase?q={{ x.name|urlencode }}">{{ x.dokumente }}</a></td>
+<td style="white-space:nowrap"><a href="/einstellungen?bearbeiten={{ x.id|urlencode }}#formular">ändern</a>
+<form method="post" action="/einstellungen/loeschen" onsubmit="return confirm('„{{ x.name }}“ aus den Stammdaten löschen?')">
+<input type="hidden" name="id" value="{{ x.id }}"><button class="gefahr klein">löschen</button></form></td>
+</tr>
+{% endfor %}
+</table>
+{% else %}
+<p class="muted">Noch keine Einträge. Fang mit dir selbst an (Art Person, Bezug „ich“), dann Ehefrau/Kinder mit „gehört zu“ = du,
+Wohnort, Fahrzeuge mit Kennzeichen und Verträge mit ihren Nummern.</p>
+{% endif %}
+<details style="margin-top:12px"><summary>Als Text bearbeiten (TOML)</summary>
+<form method="post" action="/einstellungen/text">
+<textarea name="text" rows="18" style="width:100%;font-family:monospace;font-size:12px">{{ text }}</textarea>
+<p class="muted klein">Beim Speichern über das Formular werden Kommentare in der Datei nicht übernommen.</p>
+<button class="primaer">Text speichern</button></form></details>
+</div>
+
+<div class="karte" id="formular">
+<h3>{{ 'Eintrag ändern' if alt_id else 'Neuer Eintrag' }}</h3>
+<form method="post" action="/einstellungen/eintrag">
+<input type="hidden" name="alt_id" value="{{ alt_id }}">
+<div class="zwei">
+<label class="feld"><span>Art</span><select name="art">{% for a in arten %}<option {{ 'selected' if e and e.art == a }}>{{ a }}</option>{% endfor %}</select></label>
+<label class="feld"><span>Bezug</span><input name="bezug" list="bezuege" value="{{ e.bezug if e }}" placeholder="z. B. Ehefrau, Wohnort, Auto"></label>
+</div>
+<label class="feld"><span>Name</span><input name="name" required value="{{ e.name if e }}" placeholder="so soll er überall heißen"></label>
+<label class="feld"><span>gehört zu</span><select name="gehoert_zu"><option value="">–</option>
+{% for x in eintraege %}{% if not e or x.id != e.id %}<option value="{{ x.id }}" {{ 'selected' if e and e.gehoert_zu == x.id }}>{{ x.name }}</option>{% endif %}{% endfor %}</select></label>
+<label class="feld"><span>Organisation (bei Verträgen: Vertragspartner)</span><input name="organisation" value="{{ e.organisation if e }}"></label>
+<label class="feld"><span>Weitere Schreibweisen, eine je Zeile (Namensvarianten, Mail-Adressen, Adressvarianten, „meine Frau“ …)</span>
+<textarea name="schreibweisen" rows="4">{{ (e.schreibweisen|join('\n') if e.schreibweisen is not string else e.schreibweisen) if e }}</textarea></label>
+<label class="feld"><span>Kennungen, eine je Zeile (Kennzeichen, Vertrags-/Kunden-/Versicherungsnummer, IBAN, FIN)</span>
+<textarea name="kennungen" rows="3">{{ (e.kennungen|join('\n') if e.kennungen is not string else e.kennungen) if e }}</textarea></label>
+<div class="zwei">
+<label class="feld"><span>von</span><input name="von" value="{{ e.von if e }}" placeholder="z. B. 2015"></label>
+<label class="feld"><span>bis</span><input name="bis" value="{{ e.bis if e }}" placeholder="leer = heute"></label>
+</div>
+<label class="feld"><span>Notiz (nur für dich, geht nicht ins LLM)</span><textarea name="notiz" rows="2">{{ e.notiz if e }}</textarea></label>
+<input type="hidden" name="id" value="{{ e.id if e }}">
+<div class="zeile"><button class="primaer">Speichern</button>{% if e %}<a href="/einstellungen">abbrechen / neuer Eintrag</a>{% endif %}</div>
+</form>
+<datalist id="bezuege"><option>ich</option><option>Ehefrau</option><option>Ehemann</option><option>Tochter</option><option>Sohn</option>
+<option>Wohnort</option><option>früherer Wohnort</option><option>Auto</option><option>früheres Auto</option><option>Kfz-Versicherung</option>
+<option>Krankenversicherung</option><option>Bank</option><option>Arbeitgeber</option><option>Vermieter</option></datalist>
+<p class="muted klein">Was neu läuft: Beim Speichern laufen Modul 2 und die Zuordnung der Beziehungen sofort (ohne LLM, bis etwa eine halbe Minute).
+Modul 3a gibt nur Dokumente neu an das LLM, in denen eine Kennung eines Fahrzeugs, Vertrags oder Orts vorkommt; die Zahl steht nach dem Speichern oben.
+Bezugswörter wie „meine Frau“ oder „unser Auto“ werden ohne LLM zugeordnet.</p>
+</div>
+</div>
+{% endblock %}

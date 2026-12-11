@@ -10,6 +10,7 @@ import re
 import unicodedata
 
 from .aliase import schluessel
+from .stammdaten import MIN_KENNUNG, kennung_norm
 
 PROMPT_VERSION = 1
 RELATIONEN = ["sendet_an", "betrifft_vertrag", "fordert_zahlung", "erstattet", "setzt_frist", "antwortet_auf",
@@ -98,21 +99,50 @@ def beleg_finden(beleg: str, stuecke) -> tuple[str, int | None] | None:
 # ---------- Akteure ----------
 
 def akteur_index(akteure: dict) -> dict:
-    """{schluessel: akteur_id} über alle Schreibweisen aller Akteure aus Modul 2."""
-    idx = {}
-    for aid, a in akteure.items():
+    """{schluessel: akteur_id} über alle Schreibweisen aller Akteure aus Modul 2. Stammdaten gehen vor: ihre Namen,
+    Bezugswörter („meine Frau“) und Kennungen (unter dem Schlüssel „§kennungen“) werden zuerst eingetragen."""
+    idx, kenn = {}, []
+    reihe = sorted(akteure.items(), key=lambda x: not x[1].get("stamm"))
+    for aid, a in reihe:
         person = a["art"] == "Person"
-        for name in [a["name"], *a.get("aliase", [])]:
+        st = a.get("stamm") or {}
+        for name in [a["name"], *a.get("aliase", []), *st.get("woerter", [])]:
             for k in {schluessel(name, person), schluessel(name)}:
                 if k:
                     idx.setdefault(k, aid)
+        kenn += [(k, aid) for k in st.get("kennungen", [])]
+    if kenn:
+        idx["§kennungen"] = sorted(kenn, key=lambda x: -len(x[0]))
     return idx
 
 
 def akteur_von(name: str, idx: dict) -> str | None:
+    """Akteur zu einem Namen aus einer Beziehung: gleiche Schreibweise, sonst eine Kennung aus den Stammdaten, die
+    im Namen vorkommt („Vertrag Nr. 123 456“, „Pkw M-AB 123“)."""
     if not name:
         return None
-    return idx.get(schluessel(name)) or idx.get(schluessel(name, True))
+    aid = idx.get(schluessel(name)) or idx.get(schluessel(name, True))
+    if aid or "§kennungen" not in idx:
+        return aid
+    n = kennung_norm(name)
+    if len(n) >= MIN_KENNUNG:
+        for k, aid in idx["§kennungen"]:
+            if k in n:
+                return aid
+    return None
+
+
+KONFLIKT = "widerspricht den Stammdaten"
+
+
+def stamm_konflikt(b: dict, akteure: dict) -> bool:
+    """„X gehört zu Person P“, obwohl X laut Stammdaten zu einer anderen Person gehört."""
+    if b["relation"] != "gehoert_zu":
+        return False
+    st = (akteure.get(b.get("subjekt_akteur")) or {}).get("stamm") or {}
+    soll, ist = st.get("gehoert_zu"), b.get("objekt_akteur")
+    return bool(soll and ist and ist != soll and (akteure.get(soll) or {}).get("art") == "Person"
+                and (akteure.get(ist) or {}).get("art") == "Person")
 
 
 def auswerten(antwort: dict, stuecke, idx: dict) -> list[dict]:

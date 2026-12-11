@@ -8,7 +8,7 @@
 --border:#2d3238;--accent:#34d399;--warn:#fbbf24;--warnbg:#3b2f0e;--ok:#6ee7b7;--okbg:#0f2e24;--grey:#2d3238;
 --red:#fca5a5;--redbg:#3a1414}}
 *{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--text)}
-header{display:flex;gap:4px;align-items:center;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--border)}
+header{display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--border)}
 header b{margin-right:16px}header a{padding:6px 12px;border-radius:6px;color:var(--text);text-decoration:none}
 header a.aktiv{background:var(--grey);font-weight:600}
 main{padding:16px;max-width:1500px;margin:0 auto}
@@ -29,5 +29,6 @@ button{cursor:pointer}button.primaer{background:var(--accent);color:#fff;border:
 <a href="/aliase" class="{{ 'aktiv' if reiter=='aliase' }}">Aliase</a>
 <a href="/suche" class="{{ 'aktiv' if reiter=='suche' }}">Suche</a>
 <a href="/graph" class="{{ 'aktiv' if reiter=='graph' }}">Graph</a>
+<a href="/einstellungen" class="{{ 'aktiv' if reiter=='einstellungen' }}">Einstellungen</a>
 <a href="/?status=ignoriert">Ignoriert</a>
 </header><main>{% block inhalt %}{% endblock %}</main></body></html>

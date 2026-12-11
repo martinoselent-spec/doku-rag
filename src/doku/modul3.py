@@ -222,8 +222,9 @@ def entfernen(con, doc_id):
 
 def akteure_laden(con) -> dict:
     erg = {}
-    for r in con.execute("SELECT id, art, name, aliase FROM akteure"):
-        erg[r["id"]] = {"art": r["art"], "name": r["name"], "aliase": json.loads(r["aliase"] or "[]")}
+    for r in con.execute("SELECT id, art, name, aliase, stamm FROM akteure"):
+        erg[r["id"]] = {"art": r["art"], "name": r["name"], "aliase": json.loads(r["aliase"] or "[]"),
+                        "stamm": json.loads(r["stamm"]) if r["stamm"] else None}
     return erg
 
 
@@ -232,16 +233,49 @@ def bez_schluessel(b: dict) -> str:
     return _sha(bez.norm(b["subjekt"]), b["relation"], bez.norm(b["objekt"]), bez.norm(b["beleg"]))[:16]
 
 
+def prompt_akteure(con, doc_id, akteure) -> list[str]:
+    """Bekannte Beteiligte für den Prompt: Absender und Empfänger mit Namen, dazu über eine Kennung verknüpfte
+    Einträge aus den Stammdaten mit kurzer Beschreibung (z. B. Fahrzeug mit Kennzeichen). Ohne solche Einträge
+    bleibt der Prompt wie vor den Stammdaten, damit nicht alle Dokumente neu ausgewertet werden."""
+    namen, extra = [], []
+    for r in con.execute("SELECT rolle, akteur FROM dok_akteure WHERE dok=? ORDER BY rolle", (doc_id,)):
+        a = akteure.get(r["akteur"])
+        if not a:
+            continue
+        if r["rolle"] == "betrifft":
+            extra.append((a.get("stamm") or {}).get("beschreibung") or a["name"])
+        else:
+            namen.append(a["name"])
+    return namen + extra
+
+
+def veraltet(cfg, con=None) -> int:
+    """Wie viele Dokumente der nächste Lauf von Modul 3a (Beziehungen) neu an das LLM gibt, weil sich ihr Prompt
+    geändert hat (z. B. nach einer Änderung der Stammdaten). Ohne LLM, nur Anzahl."""
+    con = con or verbinden(cfg.db_pfad)
+    c = einstellungen(cfg)
+    akteure = akteure_laden(con)
+    stand = {r["dok"]: r["eingabe"] for r in con.execute("SELECT dok, eingabe FROM bez_stand")}
+    n = 0
+    for d in _dokumente(con):
+        if d["id"] not in stand:
+            continue
+        lesung = _lesung(cfg, d["id"])
+        stuecke = list(werte.stuecke(lesung)) if lesung else []
+        text, _ = bez.eingabetext(stuecke, kopf(d), c["llm_max_zeichen"])
+        p = bez.prompt(text, prompt_akteure(con, d["id"], akteure))
+        n += _sha(bez.PROMPT_VERSION, c["llm_modell"], p) != stand[d["id"]]
+    return n
+
+
 def beziehungen_dokument(cfg, con, c, d, modell: llm.Llm, idx: dict, akteure: dict) -> str:
     """Beziehungen eines Dokuments. Rückgabe: neu | unveraendert | ohne_text | fehler | aufgegeben."""
     lesung = _lesung(cfg, d["id"])
     stuecke = list(werte.stuecke(lesung)) if lesung else []
     if not any(t.strip() for _, _, t in stuecke):
         return "ohne_text"
-    namen = [akteure[r["akteur"]]["name"] for r in con.execute(
-        "SELECT akteur FROM dok_akteure WHERE dok=? ORDER BY rolle", (d["id"],)) if r["akteur"] in akteure]
     text, gekuerzt = bez.eingabetext(stuecke, kopf(d), c["llm_max_zeichen"])
-    p = bez.prompt(text, namen)
+    p = bez.prompt(text, prompt_akteure(con, d["id"], akteure))
     eingabe = _sha(bez.PROMPT_VERSION, modell.modell, p)
     alt = con.execute("SELECT eingabe, status, versuche FROM bez_stand WHERE dok=?", (d["id"],)).fetchone()
     if alt and alt["eingabe"] == eingabe:
@@ -278,6 +312,8 @@ def beziehungen_dokument(cfg, con, c, d, modell: llm.Llm, idx: dict, akteure: di
             s = bez_schluessel(b)
             if s in entscheidungen:
                 b["status"] = entscheidungen[s]
+            elif b["status"] == "belegt" and bez.stamm_konflikt(b, akteure):
+                b.update(status="pruefen", grund=bez.KONFLIKT)
             con.execute("INSERT INTO beziehungen (dok, nr, schluessel, subjekt, subjekt_akteur, relation, objekt, "
                         "objekt_akteur, beleg, quelle, seite, status, grund) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (d["id"], i, s, b["subjekt"], b["subjekt_akteur"], b["relation"], b["objekt"],
@@ -399,11 +435,22 @@ def akteure_zuordnen(con, akteure) -> int:
     sie (Reiter „Aliase“); danach zeigen alte IDs ins Leere. Gibt die Zahl geänderter Beziehungen zurück."""
     idx = bez.akteur_index(akteure)
     n = 0
+    entschieden = {(r["dok"], r["schluessel"]) for r in con.execute("SELECT dok, schluessel FROM bez_entscheidungen")}
     with con:
-        for r in con.execute("SELECT id, subjekt, objekt, subjekt_akteur, objekt_akteur FROM beziehungen").fetchall():
+        for r in con.execute("SELECT id, dok, schluessel, subjekt, objekt, subjekt_akteur, objekt_akteur, relation, "
+                             "quelle, status, grund FROM beziehungen").fetchall():
             s, o = bez.akteur_von(r["subjekt"], idx), bez.akteur_von(r["objekt"], idx)
-            if (s, o) != (r["subjekt_akteur"], r["objekt_akteur"]):
-                con.execute("UPDATE beziehungen SET subjekt_akteur=?, objekt_akteur=? WHERE id=?", (s, o, r["id"]))
+            status, grund = r["status"], r["grund"]
+            if (r["dok"], r["schluessel"]) not in entschieden:  # Stammdaten können sich geändert haben
+                konflikt = bez.stamm_konflikt({"relation": r["relation"], "subjekt_akteur": s, "objekt_akteur": o},
+                                              akteure)
+                if konflikt and status == "belegt":
+                    status, grund = "pruefen", bez.KONFLIKT
+                elif not konflikt and grund == bez.KONFLIKT and r["quelle"]:
+                    status, grund = "belegt", None
+            if (s, o, status, grund) != (r["subjekt_akteur"], r["objekt_akteur"], r["status"], r["grund"]):
+                con.execute("UPDATE beziehungen SET subjekt_akteur=?, objekt_akteur=?, status=?, grund=? WHERE id=?",
+                            (s, o, status, grund, r["id"]))
                 n += 1
     return n
 

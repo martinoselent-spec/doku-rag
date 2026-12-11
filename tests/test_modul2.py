@@ -220,7 +220,7 @@ def test_alte_widersprueche_werden_bereinigt(tmp_path):
     """Vor dem Fix gespeichert: „zusammen“ älter als „allein“ – beim nächsten Lauf wird abgetrennt."""
     con = modul2.verbinden(tmp_path / "t.sqlite")
     con.execute("""INSERT INTO akteure VALUES ('organisationen/allianz','Organisation','Allianz','[]','[]',
-                   '["allianz","allianz lebensversicherung","allianz versicherungs"]')""")
+                   '["allianz","allianz lebensversicherung","allianz versicherungs"]', NULL)""")
     con.executemany("INSERT INTO alias_entscheidungen VALUES (?,?,?,?)", [
         ("allianz", "allianz versicherungs", "zusammen", "2026-12-10T10:00:00+01:00"),
         ("allianz", "allianz lebensversicherung", "zusammen", "2026-12-10T10:00:00+01:00"),
