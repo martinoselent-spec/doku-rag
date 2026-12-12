@@ -136,6 +136,9 @@ def dokument(cfg, d: dict, lesung: dict, alter_pfad: Path | None) -> Path:
         if a.get("ersatz"):  # nachbearbeitet: zeigt auf die korrigierte Datei, "original" bleibt
             quelle["resource"] = rel_link(ordner, cfg.nacharbeit / d["id"] / a["ersatz"])
             quelle["title"] += " (nachbearbeitet)"
+        elif a.get("quelle"):  # in der Mail-Datei leer, vom NAS ergänzt
+            quelle["resource"] = rel_link(ordner, cfg.originale / a["quelle"])
+            quelle["title"] += " (vom NAS ergänzt)"
         sources.append(quelle)
 
     fm = {
@@ -198,6 +201,9 @@ def dokument(cfg, d: dict, lesung: dict, alter_pfad: Path | None) -> Path:
             if a.get("ersatz"):
                 body.append(f"[^anhang-{a['nr']}]: Anhang {a['nr']}, nachbearbeitete Fassung "
                             f"([PDF]({rel_link(ordner, cfg.nacharbeit / d['id'] / a['ersatz'])})).")
+            elif a.get("quelle"):
+                body.append(f"[^anhang-{a['nr']}]: Anhang {a['nr']}, in der Mail-Datei leer, ergänzt aus "
+                            f"[{Path(a['quelle']).name.replace(']', ')')}]({rel_link(ordner, cfg.originale / a['quelle'])}) vom NAS.")
             else:
                 body.append(f"[^anhang-{a['nr']}]: Anhang {a['nr']} der Original-Mail.")
     else:
