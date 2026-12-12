@@ -175,6 +175,123 @@ def lesen(cfg, d: dict, korr: dict) -> dict:
     return erg
 
 
+# ---------- 3b leere Mail-Anhänge vom NAS ergänzen ----------
+
+# „… – Anhang <Dateiname>.pdf“: so legt der Tagesbuddy Anhänge einzeln in die Inbox
+ANHANG_MUSTER = re.compile(r"\s[–-]\s*Anhang\s+(.+)$", re.IGNORECASE)
+# Samsung-Mail gibt die Größe ein paar hundert Byte größer an als die Datei
+GROESSE_SPIELRAUM = 2048
+UNLESBAR = {"empty", "corrupt", "encrypted", "no_text"}
+
+
+def _anhang_name(nas_pfad: str) -> str:
+    name = PurePosixPath(nas_pfad).name
+    m = ANHANG_MUSTER.search(name)
+    return (m.group(1) if m else name).strip().lower()
+
+
+def nas_kandidaten(con) -> dict:
+    """Gespiegelte Dateien nach Anhangsname: {name: [{nas_pfad, groesse, sha256}]}."""
+    idx = {}
+    for r in con.execute("""SELECT f.nas_pfad, f.groesse, f.sha256 FROM dateien f
+                            LEFT JOIN dokumente d ON d.id = f.sha256
+                            WHERE f.verschwunden=0 AND f.sha256 NOT LIKE 'too_large:%'
+                            AND COALESCE(d.typ, '') != 'mail' AND COALESCE(d.status, '') != 'geloescht'"""):
+        idx.setdefault(_anhang_name(r["nas_pfad"]), []).append(dict(r))
+    return idx
+
+
+def _passend(a: dict, kandidaten: dict) -> dict | None:
+    """Gleicher Name und angegebene Größe passt (ohne Größe keine Zuordnung, Namen wie Scan.pdf sind zu häufig)."""
+    g = a.get("groesse")
+    if g is None:
+        return None
+    liste = [k for k in kandidaten.get(a["name"].strip().lower(), [])
+             if 0 <= g - k["groesse"] <= GROESSE_SPIELRAUM and k["sha256"] not in a.get("vom_nas_versucht", [])]
+    return min(liste, key=lambda k: (g - k["groesse"], k["nas_pfad"]), default=None)
+
+
+def _fehlende(cfg, d: dict, lesung: dict) -> list:
+    """Leere Anhänge einer Mail, mit angegebener Größe (ältere Lesungen haben sie noch nicht)."""
+    fehlt = [a for a in lesung.get("anhaenge", []) if a["status"] == "fehlt"]
+    if any("groesse" not in a for a in fehlt):
+        groessen = mail.angegebene_groessen((cfg.originale / d["nas_pfad"]).read_bytes())
+        for a in fehlt:
+            a["groesse"] = groessen.get(a["nr"])
+    return fehlt
+
+
+def anhaenge_vom_nas(cfg, con, d: dict, lesung: dict, kandidaten: dict | None = None) -> int:
+    """Anhänge, die in der Mail-Datei leer sind, aus einer Datei gleichen Namens und passender Größe
+    auf dem NAS ergänzen (z. B. von Samsung-Mail gespeicherte Mails). Gibt die Zahl ergänzter Anhänge zurück."""
+    fehlt = _fehlende(cfg, d, lesung)
+    if not fehlt:
+        return 0
+    kandidaten = kandidaten if kandidaten is not None else nas_kandidaten(con)
+    ergaenzt = 0
+    for a in fehlt:
+        k = _passend(a, kandidaten)
+        if not k:
+            continue
+        cache = cfg.arbeit / "lesung" / f"{k['sha256']}.json"
+        c = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+        if c.get("typ") == "pdf" and c.get("seiten") and not set(c.get("fehler", [])) & UNLESBAR:
+            neu = {"status": "ok", "seiten": c["seiten"], "fehler": c.get("fehler", [])}
+        else:  # noch nicht gelesen oder kein PDF (z. B. Bild): wie einen Anhang lesen
+            lokal = cfg.originale / k["nas_pfad"]
+            neu = {"status": "ok"}
+            try:
+                mail._anhang_lesen(neu, lokal.read_bytes(), a["name"], a["typ"], cfg, False, lesung)
+            except Exception:
+                neu["status"] = "fehler"
+        if neu["status"] != "ok" or not neu.get("seiten"):
+            a.setdefault("vom_nas_versucht", []).append(k["sha256"])  # nicht bei jedem Lauf erneut
+            continue
+        a.update(status="vom_nas", seiten=neu["seiten"], fehler=neu.get("fehler", []),
+                 quelle=k["nas_pfad"], quelle_sha256=k["sha256"])
+        ergaenzt += 1
+    mail.fehler_neu(lesung)
+    return ergaenzt
+
+
+def mails_anhaenge_nachziehen(cfg, con, log=print) -> int:
+    """Mails mit leeren Anhängen neu verarbeiten lassen, sobald eine passende Datei auf dem NAS liegt."""
+    kandidaten = nas_kandidaten(con)
+    n = 0
+    for r in con.execute("""SELECT id, nas_pfad FROM dokumente WHERE typ='mail' AND fehler LIKE '%attachment_missing%'
+                            AND status NOT IN ('geloescht', 'ersetzt')""").fetchall():
+        cache = cfg.arbeit / "lesung" / f"{r['id']}.json"
+        if not cache.exists():
+            continue
+        try:
+            fehlt = _fehlende(cfg, dict(r), json.loads(cache.read_text(encoding="utf-8")))
+        except OSError:
+            continue
+        if any(_passend(a, kandidaten) for a in fehlt):
+            con.execute("UPDATE dokumente SET version=0, versuche=0 WHERE id=?", (r["id"],))
+            n += 1
+    con.commit()
+    if n:
+        log(f"Mails mit leeren Anhängen: {n} haben jetzt eine passende Datei auf dem NAS")
+    return n
+
+
+def fehlende_anhaenge(cfg, con) -> list[dict]:
+    """Alle noch leeren Mail-Anhänge, z. B. als Liste für den Tagesbuddy."""
+    liste = []
+    for r in con.execute("""SELECT id, nas_pfad, felder FROM dokumente WHERE typ='mail'
+                            AND fehler LIKE '%attachment_missing%' AND status NOT IN ('geloescht', 'ersetzt')"""):
+        cache = cfg.arbeit / "lesung" / f"{r['id']}.json"
+        if not cache.exists():
+            continue
+        f = json.loads(r["felder"] or "{}")
+        for a in _fehlende(cfg, dict(r), json.loads(cache.read_text(encoding="utf-8"))):
+            liste.append({"datum": f.get("datum") or "", "absender": f.get("absender") or "",
+                          "betreff": f.get("betreff") or "", "anhang": a["name"], "groesse": a.get("groesse"),
+                          "mail": r["nas_pfad"]})
+    return sorted(liste, key=lambda x: (x["datum"], x["mail"]), reverse=True)
+
+
 # ---------- 4-6 felder, sortieren, schreiben ----------
 
 def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
@@ -184,6 +301,9 @@ def verarbeiten(cfg, con, d: dict, ereignisse: list | None = None) -> str:
     lesung = lesen(cfg, d, korr)
     if lesung.pop("neu_gelesen", False) and d.get("verified_at"):
         d["verified_at"] = None  # Inhalt neu erzeugt -> wieder ungeprüft (OKF)
+    if lesung["typ"] == "mail" and any(a["status"] == "fehlt" for a in lesung.get("anhaenge", [])):
+        anhaenge_vom_nas(cfg, con, d, lesung)  # Ergebnis (auch Größen, Fehlversuche) in die Lesung
+        schreiben.atomar(cfg.arbeit / "lesung" / f"{d['id']}.json", json.dumps(lesung, ensure_ascii=False))
     fehler = list(lesung.get("fehler", []))
     alter_pfad = cfg.ablage / d["md_pfad"] if d.get("md_pfad") else None
     nas_url = nas.smb_url(cfg, d["nas_pfad"])
@@ -339,6 +459,7 @@ def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print, p
                     (SCHREIB_VERSION, r["id"]))
 
     mails_veraltet(cfg, con)
+    mails_anhaenge_nachziehen(cfg, con, log)
     offen = con.execute("""SELECT id FROM dokumente WHERE status NOT IN ('geloescht', 'ersetzt')
                            AND version < ? AND versuche < ?""",
                         (SCHREIB_VERSION, MAX_VERSUCHE)).fetchall()

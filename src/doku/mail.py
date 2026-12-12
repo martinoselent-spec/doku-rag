@@ -79,13 +79,9 @@ def lesen(daten: bytes, cfg, ebene=0, ocr_erzwingen=False) -> dict:
         erg["fehler"].append("corrupt")
         return erg
 
-    nr = 0
-    for teil in msg.iter_attachments():
+    for nr, teil in _anhangsteile(msg):
         name = teil.get_filename() or ""
         ctype = teil.get_content_type()
-        if teil.get_content_disposition() == "inline" and ctype.startswith("image/"):
-            continue
-        nr += 1
         anh = {"nr": nr, "name": name or f"anhang-{nr}", "typ": ctype, "status": "ok"}
         try:
             if ctype == "message/rfc822" or name.lower().endswith(".eml"):
@@ -106,12 +102,38 @@ def lesen(daten: bytes, cfg, ebene=0, ocr_erzwingen=False) -> dict:
                 _anhang_lesen(anh, roh, name, ctype, cfg, ocr_erzwingen, erg)
         except Exception:
             anh["status"] = "fehler"
+        if anh["status"] == "fehlt":
+            anh["groesse"] = _angegebene_groesse(teil)
         if anh["status"] == "fehler" and "attachment_failed" not in erg["fehler"]:
             erg["fehler"].append("attachment_failed")
         if anh["status"] == "fehlt" and "attachment_missing" not in erg["fehler"]:
             erg["fehler"].append("attachment_missing")
         erg["anhaenge"].append(anh)
     return erg
+
+
+def _anhangsteile(msg):
+    """(Nummer, Teil) je Anhang; eingebettete Bilder zählen nicht mit."""
+    nr = 0
+    for teil in msg.iter_attachments():
+        if teil.get_content_disposition() == "inline" and teil.get_content_type().startswith("image/"):
+            continue
+        nr += 1
+        yield nr, teil
+
+
+def _angegebene_groesse(teil) -> int | None:
+    """Größe laut Content-Disposition (size=…), z. B. bei Samsung-Mail, die den Inhalt nicht mitspeichert."""
+    try:
+        return int(teil.get_param("size", header="content-disposition"))
+    except (TypeError, ValueError):
+        return None
+
+
+def angegebene_groessen(daten: bytes) -> dict:
+    """{Anhang-Nr: angegebene Größe} für leere Anhänge, ohne die Anhänge zu lesen."""
+    msg = email.message_from_bytes(daten, policy=email.policy.default)
+    return {nr: _angegebene_groesse(teil) for nr, teil in _anhangsteile(msg)}
 
 
 def _endung(name: str) -> str:
@@ -170,6 +192,11 @@ def ersetzen(erg: dict, ersatz: dict, cfg):
         anh.update(seiten=r["seiten"], fehler=r["fehler"], status="nachbearbeitet",
                    ersatz=p.name, ersatz_sha256=_sha(roh))
         anh.pop("mail", None)
+    fehler_neu(erg)
+
+
+def fehler_neu(erg: dict):
+    """attachment_failed/attachment_missing nach Änderungen an den Anhängen neu setzen."""
     erg["fehler"] = [f for f in erg["fehler"] if f not in ("attachment_failed", "attachment_missing")]
     if any(a["status"] == "fehler" for a in erg["anhaenge"]):
         erg["fehler"].append("attachment_failed")

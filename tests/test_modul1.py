@@ -1,6 +1,7 @@
 """Ende-zu-Ende-Test mit künstlichen Dateien (ohne NAS, ohne echte Daten)."""
 
 import email.message
+import email.policy
 import importlib
 import json
 import shutil
@@ -270,3 +271,54 @@ def test_korrigiertes_zukunftsdatum_kommt_nach_pruefen(umgebung):
     assert db.dok(con, d["id"])["felder"]["datum"] == "2026-01-12"
     c.post(f"/dok/{d['id']}/geprueft")
     assert db.dok(con, d["id"])["status"] == "fertig"
+
+
+def test_leerer_anhang_wird_vom_nas_ergaenzt(umgebung):
+    """Samsung-Mail speichert Anhänge mit 0 Byte, aber mit Größe; der Tagesbuddy legt sie einzeln ab."""
+    cfg, con = umgebung
+    inhalt = _pdf("Beitragsrechnung 2026\nVersicherungsschein 4711")
+    m = email.message_from_bytes(_mail("Samsung-Export ohne Anhang", b""), policy=email.policy.default)
+    for teil in m.iter_attachments():
+        teil.set_param("size", str(len(inhalt) + 300), header="content-disposition")
+    leer = m.as_bytes()
+    for name, daten in {"samsung.eml": leer, "zweiter-anhang.eml": leer}.items():
+        p = cfg.originale / "Inbox" / name
+        p.write_bytes(daten if name == "samsung.eml" else daten.replace(b"Samsung-Export", b"Andere Mail"))
+        con.execute("INSERT INTO dateien VALUES (?,?,?,?,0)", (f"Inbox/{name}", p.stat().st_size, "2026-12-01T00:00:00", sha256(p)))
+    con.commit()
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    assert "attachment_missing" in _status(con)["samsung.eml"]["fehler"]
+
+    # gleicher Name, aber deutlich andere Größe: keine Zuordnung
+    falsch = cfg.originale / "Inbox" / "Beitragsrechnung.pdf"
+    falsch.write_bytes(_pdf("Ganz anderes Dokument") + b"\n" * 5000)
+    con.execute("INSERT INTO dateien VALUES (?,?,?,?,0)", ("Inbox/Beitragsrechnung.pdf", falsch.stat().st_size, "x", sha256(falsch)))
+    # Tagesbuddy-Name mit passender Größe
+    p = cfg.originale / "Inbox" / "2026-05-02 HUK – Samsung-Export – Anhang Beitragsrechnung.pdf"
+    p.write_bytes(inhalt)
+    con.execute("INSERT INTO dateien VALUES (?,?,?,?,0)", (f"Inbox/{p.name}", len(inhalt), "x", sha256(p)))
+    con.commit()
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    s = _status(con)
+    for name in ("samsung.eml", "zweiter-anhang.eml"):
+        assert "attachment" not in (s[name]["fehler"] or "")
+        md = (cfg.ablage / s[name]["md_pfad"]).read_text(encoding="utf-8")
+        assert "Versicherungsschein 4711" in md and "vom NAS ergänzt" in md
+    lesung = json.loads((cfg.arbeit / "lesung" / f"{s['samsung.eml']['id']}.json").read_text(encoding="utf-8"))
+    assert lesung["anhaenge"][0]["status"] == "vom_nas" and lesung["anhaenge"][0]["quelle"].endswith("Beitragsrechnung.pdf")
+    assert "Anhang" in lesung["anhaenge"][0]["quelle"]
+    assert okf.pruefen(cfg.ablage) == []
+    # dritter Lauf: nichts mehr zu tun
+    assert lauf(cfg, ohne_nas=True, log=lambda *_: None)["verarbeitet"] == 0
+
+
+def test_liste_fehlender_anhaenge(umgebung):
+    from doku.lauf import fehlende_anhaenge
+    cfg, con = umgebung
+    p = cfg.originale / "Inbox" / "leer-anhang.eml"
+    p.write_bytes(_mail("Mail mit leerem Anhang", b""))
+    con.execute("INSERT INTO dateien VALUES (?,?,?,?,0)", ("Inbox/leer-anhang.eml", p.stat().st_size, "x", sha256(p)))
+    con.commit()
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    liste = fehlende_anhaenge(cfg, con)
+    assert [(x["anhang"], x["mail"]) for x in liste] == [("Beitragsrechnung.pdf", "Inbox/leer-anhang.eml")]

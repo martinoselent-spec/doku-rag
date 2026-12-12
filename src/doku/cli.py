@@ -1,4 +1,4 @@
-"""Befehle: doku lauf | doku werte | doku index | doku wiki | doku suche | doku okf | doku web"""
+"""Befehle: doku lauf | doku anhaenge-fehlen | doku werte | doku index | doku wiki | doku suche | doku okf | doku web"""
 
 import argparse
 import json
@@ -36,6 +36,7 @@ def main():
     wk.add_argument("--modell", help="anderes Modell als in config.toml [wiki] (z. B. für den Modellvergleich)")
     wk.add_argument("--url", help="anderer OpenAI-kompatibler Endpunkt als in config.toml [wiki]")
     sub.add_parser("okf", help="Ablage mit dem OKF-Prüfer prüfen")
+    sub.add_parser("anhaenge-fehlen", help="Mail-Anhänge, die in der Mail-Datei leer sind (Tabelle, tabgetrennt)")
     w = sub.add_parser("web", help="Weboberfläche starten")
     w.add_argument("--port", type=int)
     a = ap.parse_args()
@@ -103,6 +104,11 @@ def main():
                 print("Wiki-Lauf läuft schon (arbeit/wiki.lock)", file=sys.stderr)
                 sys.exit(3)
             sys.exit(1 if "abbruch" in z else 0)
+    elif a.befehl == "anhaenge-fehlen":
+        from .lauf import fehlende_anhaenge
+        print("datum\tabsender\tbetreff\tanhang\tgroesse\tmail")
+        for x in fehlende_anhaenge(cfg, db.verbinden(cfg.db_pfad)):
+            print("\t".join(str(x[k] or "") for k in ("datum", "absender", "betreff", "anhang", "groesse", "mail")))
     elif a.befehl == "okf":
         from .okf import pruefen
         probleme = pruefen(cfg.ablage)
