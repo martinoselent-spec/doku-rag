@@ -1,0 +1,23 @@
+{% extends "base.html" %}{% block inhalt %}
+<p class="muted">Themen-Wiki (Modul 3b): eine Seite je Thema und Jahr, abgeleitet aus den Dokumenten. Erzeugt wird es als Stapel mit <code>doku wiki</code> (starkes Modell, z. B. nachts); hier siehst du den Stand und entscheidest die Fälle aus „Prüfen“. Beträge, Daten und Nummern setzt das Programm aus Modul 2 ein.</p>
+<table><tr><th>Thema</th><th>Jahr</th><th>Dokumente</th><th>eingepflegt</th><th>Stand</th><th>Prüfen</th><th>zuletzt</th></tr>
+{% for s in seiten %}<tr{% if s.seite == seite %} style="background:var(--grey)"{% endif %}>
+<td><a href="/wiki?seite={{ s.seite|urlencode }}">{{ s.thema }}</a></td><td>{{ s.jahr }}</td><td>{{ s.dokumente }}</td>
+<td>{{ s.eingepflegt }}</td><td><span class="tag {{ 'fertig' if s.stand=='ok' else 'pruefen' if s.stand in ('teilweise','fehler') else 'ignoriert' }}">{{ s.stand }}</span></td>
+<td>{% if s.pruefen %}<span class="tag pruefen">{{ s.pruefen }}</span>{% endif %}</td><td class="muted">{{ (s.zeit or '')[:16] }}</td></tr>
+{% else %}<tr><td colspan="7" class="muted">Noch keine Dokumente mit Thema und Jahr.</td></tr>{% endfor %}</table>
+
+<h3 id="pruefen">Prüfen{% if aktuell %}: {{ aktuell.thema }} {{ aktuell.jahr }}{% endif %} ({{ funde|length }})</h3>
+{% if funde %}<table><tr><th>Seite</th><th>Abschnitt</th><th>Aussage (Rohfassung)</th><th>Grund</th><th></th></tr>
+{% for f in funde %}<tr><td>{{ f.seite.replace('|', ' ') }}</td><td>{{ abschnitte.get(f.abschnitt, f.abschnitt) }}</td>
+<td style="max-width:600px">{{ f.text }}</td><td>{% for g in f.gruende %}<span class="tag grund">{{ g }}</span> {% endfor %}</td>
+<td><form method="post" action="/wiki/entscheiden" class="zeile" style="margin:0">
+<input type="hidden" name="seite" value="{{ f.seite }}"><input type="hidden" name="schluessel" value="{{ f.schluessel }}">
+<input type="hidden" name="zurueck" value="{{ seite }}">
+<button name="entscheidung" value="ok">stimmt</button><button name="entscheidung" value="entfernen" class="gefahr">Aussage entfernen</button></form></td></tr>
+{% endfor %}</table>{% else %}<p class="muted">Nichts zu prüfen.</p>{% endif %}
+
+{% if aktuell %}<h3>Seite {{ aktuell.md }}</h3>
+{% if md %}<pre style="white-space:pre-wrap;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:12px">{{ md }}</pre>
+{% else %}<p class="muted">Seite noch nicht erzeugt.</p>{% endif %}{% endif %}
+{% endblock %}

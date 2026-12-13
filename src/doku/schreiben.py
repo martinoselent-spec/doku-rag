@@ -136,6 +136,9 @@ def dokument(cfg, d: dict, lesung: dict, alter_pfad: Path | None) -> Path:
         if a.get("ersatz"):  # nachbearbeitet: zeigt auf die korrigierte Datei, "original" bleibt
             quelle["resource"] = rel_link(ordner, cfg.nacharbeit / d["id"] / a["ersatz"])
             quelle["title"] += " (nachbearbeitet)"
+        elif a.get("quelle"):  # in der Mail-Datei leer, vom NAS ergänzt
+            quelle["resource"] = rel_link(ordner, cfg.originale / a["quelle"])
+            quelle["title"] += " (vom NAS ergänzt)"
         sources.append(quelle)
 
     fm = {
@@ -198,6 +201,9 @@ def dokument(cfg, d: dict, lesung: dict, alter_pfad: Path | None) -> Path:
             if a.get("ersatz"):
                 body.append(f"[^anhang-{a['nr']}]: Anhang {a['nr']}, nachbearbeitete Fassung "
                             f"([PDF]({rel_link(ordner, cfg.nacharbeit / d['id'] / a['ersatz'])})).")
+            elif a.get("quelle"):
+                body.append(f"[^anhang-{a['nr']}]: Anhang {a['nr']}, in der Mail-Datei leer, ergänzt aus "
+                            f"[{Path(a['quelle']).name.replace(']', ')')}]({rel_link(ordner, cfg.originale / a['quelle'])}) vom NAS.")
             else:
                 body.append(f"[^anhang-{a['nr']}]: Anhang {a['nr']} der Original-Mail.")
     else:
@@ -273,6 +279,8 @@ def indizes(cfg, docs: list[dict]):
     jahre = sorted(baum, reverse=True)
     extra = "\n\n* [Akteure](akteure/index.md) - Personen und Organisationen (Modul 2)" \
         if (cfg.ablage / "akteure" / "index.md").exists() else ""
+    if (cfg.ablage / "wiki" / "index.md").exists():
+        extra += "\n* [Themen-Wiki](wiki/index.md) - eine Seite je Thema und Jahr (Modul 3b)"
     atomar(wurzel, "---\n" + yaml.safe_dump(fm, sort_keys=False, allow_unicode=True) + "---\n\n# Ablage\n\n"
            + "\n".join(f"* [{j}]({j}/index.md) - {zaehl[j]} Dokumente" for j in jahre) + extra + "\n")
     atomar(cfg.ablage / "Übersicht.md", "# Übersicht\n\n| Jahr | Anzahl |\n|---|---|\n"

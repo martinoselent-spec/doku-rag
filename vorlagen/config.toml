@@ -35,3 +35,16 @@ llm_max_zeichen = 12000            # längere Dokumente: nur der Anfang geht an 
 embed_url      = "http://127.0.0.1:11434/v1"
 embed_modell   = "bge-m3"
 embed_dim      = 1024
+
+[wiki]
+# Modul 3b: Themen-Wiki (eine Seite je Thema und Jahr). Braucht ein starkes Modell, läuft als Stapel (nachts),
+# getrennt von Modul 3a: `doku wiki`. Hier z. B. den Gaming-PC eintragen (Ollama/llama.cpp/Colibri, OpenAI-kompatibel).
+# Ein Modellwechsel heißt: Seiten werden beim nächsten `doku wiki` neu erzeugt (deine Notizen bleiben).
+llm_url        = "http://100.116.246.122:11434/v1"
+llm_modell     = "qwen3:30b-a3b-instruct-2507"
+llm_max_tokens = 6000
+llm_timeout    = 3600
+zeichen_je_dok    = 3000     # Text je neuem Dokument im Prompt
+zeichen_je_stapel = 40000    # Dokumenttext je LLM-Aufruf
+dok_je_stapel     = 12       # neue Dokumente je LLM-Aufruf
+themen = []                  # leer = alle außer Unsortiert

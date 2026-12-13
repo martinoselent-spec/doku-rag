@@ -1,0 +1,7 @@
+[Unit]
+Description=doku-rag Themen-Wiki (Modul 3b, Stapel mit starkem Modell)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/KNOW/doku-rag
+ExecStart=systemd-inhibit --what=sleep:idle:handle-lid-switch --who=doku-rag --why="Themen-Wiki" --mode=block %h/.local/bin/uv run doku wiki

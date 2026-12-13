@@ -52,6 +52,8 @@ def pruefen(ablage: Path) -> list[str]:
             continue
         try:
             fm, body = _frontmatter(p.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue  # zwischen Auflisten und Lesen von einem parallelen Lauf ersetzt/entfernt
         except (yaml.YAMLError, UnicodeDecodeError) as e:
             probleme.append(f"{rel}: Frontmatter nicht lesbar ({type(e).__name__})")
             continue

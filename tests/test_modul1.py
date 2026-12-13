@@ -1,6 +1,7 @@
 """Ende-zu-Ende-Test mit künstlichen Dateien (ohne NAS, ohne echte Daten)."""
 
 import email.message
+import email.policy
 import importlib
 import json
 import shutil
@@ -221,3 +222,103 @@ def test_neu_exportierte_mail_ersetzt_alte(umgebung):
     assert json.loads(behalten["felder"])["thema"] == "Finanzen"  # Korrektur ist mitgewandert
     assert "attachment" not in (behalten["fehler"] or "")
     assert okf.pruefen(cfg.ablage) == []
+
+
+def test_datum_nie_in_der_zukunft():
+    from datetime import date
+    from doku.felder import brief_felder, datum_schreiben
+    heute = date(2026, 12, 11)
+    # Beitrag ab nächstem Jahr: der Beginn ist nicht das Datum des Schreibens
+    kopf = "HUK Versicherung\nMusterstadt, 20.11.2026\nIhr Beitrag ab 01.01.2027\nBitte zahlen bis 15.12.2026"
+    assert datum_schreiben(kopf, heute) == (date(2026, 11, 20), False)
+    # ohne markiertes Datum: das Zukunftsdatum wird verworfen, aber Prüfen
+    assert datum_schreiben("Firma\n03.11.2026 Text\nNeuer Tarif 01.02.2027 Text", heute) == (date(2026, 11, 3), True)
+    # Fristen zählen erst, wenn sonst nichts da ist
+    assert datum_schreiben("Firma\nZahlbar bis 30.11.2026\nRechnungsdatum: 02.11.2026", heute)[0] == date(2026, 11, 2)
+    assert datum_schreiben("Firma\nFällig am 30.11.2026", heute) == (date(2026, 11, 30), True)
+    # Änderungszeit der Datei ist die Grenze: ein Schreiben ist nicht jünger als sein Scan
+    f, pruefen = brief_felder("Firma\nText 05.10.2026 und 20.10.2026", "x.pdf", stand=date(2026, 10, 10))
+    assert f["datum"] == "2026-10-05" and "datum" in pruefen
+    # Änderungszeit unbrauchbar (älter als alle Daten) -> Datum trotzdem, aber Prüfen
+    f, pruefen = brief_felder("Firma\nKiel, den 05.10.2026", "x.pdf", stand=date(2001, 1, 1))
+    assert f["datum"] == "2026-10-05" and "datum" in pruefen
+    f, pruefen = brief_felder("Firma\nKiel, den 05.10.2026", "x.pdf", stand=date(2026, 10, 7))
+    assert f["datum"] == "2026-10-05" and "datum" not in pruefen
+
+
+def test_korrigiertes_zukunftsdatum_kommt_nach_pruefen(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    d = con.execute("SELECT id FROM dokumente WHERE status='fertig' OR status='pruefen' LIMIT 1").fetchone()
+    db.korrektur_setzen(con, d["id"], "datum", "2099-01-01")
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    dd = db.dok(con, d["id"])
+    assert dd["felder"]["datum"] == "2099-01-01" and "datum" in dd["pruefen"] and dd["status"] == "pruefen"
+    # Weboberfläche: Zukunftsdatum speichern geht (Termin), falsches Format führt zurück mit Hinweis
+    from fastapi.testclient import TestClient
+    from doku import web
+    importlib.reload(web)
+    c = TestClient(web.app)
+    felder = {"absender": "A", "empfaenger": "B", "betreff": "C", "thema": dd["felder"]["thema"]}
+    r = c.post(f"/dok/{d['id']}/felder", data={**felder, "datum": "2027-01-12"}, follow_redirects=False)
+    assert r.status_code == 303 and "fehler" not in r.headers["location"]
+    dd = db.dok(con, d["id"])  # von Hand gespeichertes Zukunftsdatum gilt als bestätigt
+    assert dd["felder"]["datum"] == "2027-01-12" and "datum" not in dd["pruefen"]
+    r = c.post(f"/dok/{d['id']}/felder", data={**felder, "datum": "12.01.2026"}, follow_redirects=False)
+    assert r.headers["location"].endswith("?fehler=datum")
+    assert "JJJJ-MM-TT eingeben" in c.get(r.headers["location"]).text
+    c.post(f"/dok/{d['id']}/felder", data={**felder, "datum": "2026-01-12"})
+    assert db.dok(con, d["id"])["felder"]["datum"] == "2026-01-12"
+    c.post(f"/dok/{d['id']}/geprueft")
+    assert db.dok(con, d["id"])["status"] == "fertig"
+
+
+def test_leerer_anhang_wird_vom_nas_ergaenzt(umgebung):
+    """Samsung-Mail speichert Anhänge mit 0 Byte, aber mit Größe; der Tagesbuddy legt sie einzeln ab."""
+    cfg, con = umgebung
+    inhalt = _pdf("Beitragsrechnung 2026\nVersicherungsschein 4711")
+    m = email.message_from_bytes(_mail("Samsung-Export ohne Anhang", b""), policy=email.policy.default)
+    for teil in m.iter_attachments():
+        teil.set_param("size", str(len(inhalt) + 300), header="content-disposition")
+    leer = m.as_bytes()
+    for name, daten in {"samsung.eml": leer, "zweiter-anhang.eml": leer}.items():
+        p = cfg.originale / "Inbox" / name
+        p.write_bytes(daten if name == "samsung.eml" else daten.replace(b"Samsung-Export", b"Andere Mail"))
+        con.execute("INSERT INTO dateien VALUES (?,?,?,?,0)", (f"Inbox/{name}", p.stat().st_size, "2026-12-01T00:00:00", sha256(p)))
+    con.commit()
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    assert "attachment_missing" in _status(con)["samsung.eml"]["fehler"]
+
+    # gleicher Name, aber deutlich andere Größe: keine Zuordnung
+    falsch = cfg.originale / "Inbox" / "Beitragsrechnung.pdf"
+    falsch.write_bytes(_pdf("Ganz anderes Dokument") + b"\n" * 5000)
+    con.execute("INSERT INTO dateien VALUES (?,?,?,?,0)", ("Inbox/Beitragsrechnung.pdf", falsch.stat().st_size, "x", sha256(falsch)))
+    # Tagesbuddy-Name mit passender Größe
+    p = cfg.originale / "Inbox" / "2026-05-02 HUK – Samsung-Export – Anhang Beitragsrechnung.pdf"
+    p.write_bytes(inhalt)
+    con.execute("INSERT INTO dateien VALUES (?,?,?,?,0)", (f"Inbox/{p.name}", len(inhalt), "x", sha256(p)))
+    con.commit()
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    s = _status(con)
+    for name in ("samsung.eml", "zweiter-anhang.eml"):
+        assert "attachment" not in (s[name]["fehler"] or "")
+        md = (cfg.ablage / s[name]["md_pfad"]).read_text(encoding="utf-8")
+        assert "Versicherungsschein 4711" in md and "vom NAS ergänzt" in md
+    lesung = json.loads((cfg.arbeit / "lesung" / f"{s['samsung.eml']['id']}.json").read_text(encoding="utf-8"))
+    assert lesung["anhaenge"][0]["status"] == "vom_nas" and lesung["anhaenge"][0]["quelle"].endswith("Beitragsrechnung.pdf")
+    assert "Anhang" in lesung["anhaenge"][0]["quelle"]
+    assert okf.pruefen(cfg.ablage) == []
+    # dritter Lauf: nichts mehr zu tun
+    assert lauf(cfg, ohne_nas=True, log=lambda *_: None)["verarbeitet"] == 0
+
+
+def test_liste_fehlender_anhaenge(umgebung):
+    from doku.lauf import fehlende_anhaenge
+    cfg, con = umgebung
+    p = cfg.originale / "Inbox" / "leer-anhang.eml"
+    p.write_bytes(_mail("Mail mit leerem Anhang", b""))
+    con.execute("INSERT INTO dateien VALUES (?,?,?,?,0)", ("Inbox/leer-anhang.eml", p.stat().st_size, "x", sha256(p)))
+    con.commit()
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    liste = fehlende_anhaenge(cfg, con)
+    assert [(x["anhang"], x["mail"]) for x in liste] == [("Beitragsrechnung.pdf", "Inbox/leer-anhang.eml")]

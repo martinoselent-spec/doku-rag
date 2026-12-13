@@ -5,12 +5,13 @@ import shutil
 import threading
 import tomllib
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import config, db, modul2, modul3, stammdaten
+from . import config, db, modul2, modul3, stammdaten, wiki
 from .beziehungen import RELATION_TEXT
 from .lauf import indizes_neu, lauf, verarbeiten
 from .schreiben import log as log_schreiben
@@ -45,6 +46,10 @@ def _gruende(d, werte=(), m3=()):
     if d["status"] != "pruefen":
         codes = []
     g = [GRUENDE.get(c, c) for c in dict.fromkeys(codes) if GRUENDE.get(c, c)]
+    datum = (d.get("felder") or {}).get("datum")
+    if datum and "Datum fehlt" in g:  # Datum da, aber unsicher oder in der Zukunft
+        from datetime import date
+        g[g.index("Datum fehlt")] = "Datum in der Zukunft" if datum > date.today().isoformat() else "Datum unsicher"
     d["module"] = ["1"] if g else []
     unklar = {}
     for w in werte:
@@ -95,14 +100,16 @@ def dokumente(request: Request, status: str = "", q: str = ""):
 def pruefen(request: Request):
     modul = request.query_params.get("modul", "")
     docs = [d for d in _liste("pruefen") if not modul or modul in d["module"]]
-    vorschlaege = _con().execute("SELECT COUNT(*) FROM alias_vorschlaege").fetchone()[0]
+    con = wiki.verbinden(cfg.db_pfad)
+    vorschlaege = con.execute("SELECT COUNT(*) FROM alias_vorschlaege").fetchone()[0]
+    wiki_pruefen = con.execute("SELECT COUNT(DISTINCT seite || schluessel) FROM wiki_pruefen").fetchone()[0]
     return vorlagen.TemplateResponse(request, "pruefen.html", {
         "reiter": "pruefen", "docs": docs, "themen": list(cfg.themen) + ["Unsortiert"], "modul": modul,
-        "vorschlaege": vorschlaege})
+        "vorschlaege": vorschlaege, "wiki_pruefen": wiki_pruefen})
 
 
 @app.get("/dok/{doc_id}")
-def detail(request: Request, doc_id: str):
+def detail(request: Request, doc_id: str, fehler: str = ""):
     con = _con()
     d = db.dok(con, doc_id)
     if not d:
@@ -119,7 +126,8 @@ def detail(request: Request, doc_id: str):
     if d["typ"] == "mail" and cache.exists():
         anhaenge = json.loads(cache.read_text(encoding="utf-8")).get("anhaenge", [])
     return vorlagen.TemplateResponse(request, "detail.html", {
-        "reiter": "pruefen", "d": d, "md": md, "korr": db.korrekturen(con, doc_id), "anhaenge": anhaenge,
+        "reiter": "pruefen", "d": d, "md": md, "fehler": "Datum bitte als JJJJ-MM-TT eingeben, z. B. 2026-11-20"
+        if fehler == "datum" else "", "korr": db.korrekturen(con, doc_id), "anhaenge": anhaenge,
         "werte": werte, "akteure": [dict(r) for r in con.execute(
             "SELECT k.rolle, a.id, a.name FROM dok_akteure k JOIN akteure a ON a.id=k.akteur WHERE k.dok=?",
             (doc_id,))],
@@ -153,7 +161,17 @@ def _neu(con, *doc_ids):
 @app.post("/dok/{doc_id}/felder")
 def felder_speichern(doc_id: str, absender: str = Form(""), empfaenger: str = Form(""),
                      datum: str = Form(""), betreff: str = Form(""), thema: str = Form("")):
+    from datetime import date
+    datum = datum.strip().replace("\u2011", "-").replace("\u2013", "-")
+    try:  # ein Datum in der Zukunft ist erlaubt (z. B. Termin), bleibt aber in „Prüfen“, bis „Geprüft“
+        if datum:
+            datum = date.fromisoformat(datum).isoformat()
+    except ValueError:
+        return RedirectResponse(f"/dok/{doc_id}?fehler=datum", 303)
     con = _con()
+    # Ein von dir gespeichertes Zukunftsdatum (z. B. Termin) gilt als bestätigt und kommt nicht wieder nach „Prüfen“
+    db.korrektur_setzen(con, doc_id, "datum_zukunft_ok",
+                        "1" if datum and datum > date.today().isoformat() else "")
     for k, v in (("absender", absender), ("empfaenger", empfaenger), ("datum", datum),
                  ("betreff", betreff), ("thema", thema)):
         db.korrektur_setzen(con, doc_id, k, v.strip())
@@ -350,12 +368,14 @@ def beziehung_entscheiden(doc_id: str, schluessel: str = Form(...), entscheidung
 
 
 @app.get("/suche")
-def suche_seite(request: Request, q: str = ""):
+def suche_seite(request: Request, q: str = "", absender: str = ""):
     from .suche import LeereAnfrage, Suche
-    treffer, fehler = [], ""
+    treffer, fehler, erkannt = [], "", []
     if q.strip():
         try:
-            treffer = Suche(cfg, _con()).suchen(q)
+            suche = Suche(cfg, _con())
+            treffer = suche.suchen(q, absender=absender)
+            erkannt = suche.absender
         except LeereAnfrage as e:
             fehler = str(e)
         except Exception as e:  # Embedding-Server weg o. Ä.
@@ -363,7 +383,42 @@ def suche_seite(request: Request, q: str = ""):
         for t in treffer:
             t["felder"] = json.loads(t["felder"] or "{}")
     return vorlagen.TemplateResponse(request, "suche.html", {"reiter": "suche", "q": q, "treffer": treffer,
-                                                              "fehler": fehler})
+                                                              "fehler": fehler, "absender": absender,
+                                                              "erkannt": erkannt})
+
+
+# ---------- Modul 3b: Themen-Wiki ----------
+
+@app.get("/wiki")
+def wiki_seite(request: Request, seite: str = ""):
+    con = wiki.verbinden(cfg.db_pfad)
+    seiten = wiki.status(cfg, con)
+    md, aktuell = "", None
+    if seite:
+        aktuell = next((s for s in seiten if s["seite"] == seite), None)
+        if not aktuell:
+            raise HTTPException(404)
+        p = cfg.ablage / aktuell["md"]
+        md = p.read_text(encoding="utf-8") if p.exists() else ""
+    funde = {}
+    for f in wiki.pruefen_liste(con):
+        if not seite or f["seite"] == seite:
+            funde.setdefault((f["seite"], f["schluessel"]), {**f, "gruende": []})["gruende"].append(f["grund"])
+    return vorlagen.TemplateResponse(request, "wiki.html", {
+        "reiter": "wiki", "seiten": seiten, "seite": seite, "aktuell": aktuell, "md": md,
+        "funde": list(funde.values()), "abschnitte": dict(wiki.ABSCHNITTE)})
+
+
+@app.post("/wiki/entscheiden")
+def wiki_entscheiden(seite: str = Form(...), schluessel: str = Form(...), entscheidung: str = Form(...),
+                     zurueck: str = Form("")):
+    """ok | entfernen | zuruecknehmen. Danach wird die Seite ohne LLM neu geschrieben."""
+    if entscheidung not in ("ok", "entfernen", "zuruecknehmen"):
+        raise HTTPException(400)
+    con = wiki.verbinden(cfg.db_pfad)
+    wiki.entscheiden(con, seite, schluessel, None if entscheidung == "zuruecknehmen" else entscheidung)
+    wiki.schreiben_alle(cfg, con)
+    return RedirectResponse(f"/wiki?seite={quote(zurueck)}#pruefen" if zurueck else "/wiki#pruefen", 303)
 
 
 # ---------- Graph der Beziehungen ----------

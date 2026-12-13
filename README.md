@@ -2,7 +2,7 @@
 
 Lokale Pipeline für Schreiben und E-Mails des täglichen Lebens.
 
-Modul 1: PDFs und `.eml` vom NAS in sortierte Markdown-Dateien im Open Knowledge Format (OKF) umwandeln, mit OCR, Index je Ordner und kleiner Weboberfläche zur Nachbearbeitung. Modul 2: Werte normalisieren (Datum, Frist, Betrag mit Währung, IBAN, Kennungen, Telefon) und Schreibweisen von Personen und Organisationen zusammenführen. Modul 3a: Chunks, Embeddings, Hybridsuche und Beziehungen mit wörtlichem Beleg. Plan: [PLAN.md](PLAN.md).
+Modul 1: PDFs und `.eml` vom NAS in sortierte Markdown-Dateien im Open Knowledge Format (OKF) umwandeln, mit OCR, Index je Ordner und kleiner Weboberfläche zur Nachbearbeitung. Modul 2: Werte normalisieren (Datum, Frist, Betrag mit Währung, IBAN, Kennungen, Telefon) und Schreibweisen von Personen und Organisationen zusammenführen. Modul 3a: Chunks, Embeddings, Hybridsuche und Beziehungen mit wörtlichem Beleg. Modul 3b: Themen-Wiki je Thema und Jahr (vorbereitet, wartet auf das starke Modell). Plan: [PLAN.md](PLAN.md).
 
 ## Stand
 
@@ -19,6 +19,7 @@ Modul 3a ist gebaut (exakte Suche, Plan Abschnitt 11) und läuft am Ende jedes `
 - **Chunks** an natürlichen Grenzen (Seite, Absatz, Tabelle, Mailzitat, Anhang), ca. 400–600 Tokens, Logik aus dem alten `chunks.py`. Ein Chunk geht nie über die Grenze eines Anhangs oder zwischen eigenem Mailtext und Zitat.
 - **Embeddings** mit `bge-m3` (1024 Dimensionen) über Ollama, Cache je Eingabe-Hash (Modell + Text) in `doku.sqlite` (Tabelle `embeddings`); nichts wird doppelt berechnet. Ein Wechsel des Embedding-Modells heißt alles neu einbetten (passiert von selbst, weil der Hash das Modell enthält).
 - **Suche**: Hybrid aus Vektor (Kosinus, numpy im Speicher) und Volltext (SQLite FTS5, BM25), zusammengeführt per Reciprocal Rank Fusion wie im alten `suche.py`. Befehl `doku suche "…"` oder Reiter „Suche“. Statt Qdrant reicht bei einigen tausend Chunks SQLite: eine Datei, keine weitere Software.
+- **Absender in der Frage**: Nennt die Frage einen Absender („neuestes Schreiben der HUK“), stehen dessen Dokumente vorn, bei „letzte/neueste/älteste“ nach Datum geordnet. Erkannt wird über die Akteure aus Modul 2 (Name, Schreibweisen), allgemeine Wörter wie „Versicherung“ oder „Bank“ allein reichen nicht. Alternativ Feld „Absender“ im Reiter „Suche“ bzw. `doku suche "…" --absender HUK`. Dokumente anderer Absender folgen danach.
 - **Beziehungen**: Ein LLM liest jedes Dokument (die ersten 12 000 Zeichen) und liefert Beziehungen als JSON (`sendet_an`, `fordert_zahlung`, `setzt_frist`, `kuendigt` …) mit wörtlichem Beleg. Das Programm sucht jeden Beleg im Originaltext und bestimmt daraus Quelle und Seite. Nur wörtlich gefundene Beziehungen gelten als belegt und kommen in die `.md` (`x-doku-beziehungen`, Abschnitt `# Beziehungen` mit Links auf die Akteur-Seiten aus Modul 2). Unbelegte und unbrauchbare LLM-Antworten gehen nach „Prüfen“ (Modul 3); dort „stimmt“ oder „verwerfen“, die Entscheidung gilt auch nach einem Neulauf.
 - **LLM austauschbar**: OpenAI-kompatibler Endpunkt, Adresse und Modellname in `config.toml` `[modul3]` (`llm_url`, `llm_modell`, `embed_url`, `embed_modell`). Standard ist `qwen3:4b-instruct-2507` (Modelltest 06.12.2026), über Ollama als `doku-qwen3-4b` mit 16k Kontext, weil Ollamas OpenAI-Schnittstelle sonst nur 4096 Tokens nimmt:
 
@@ -28,6 +29,16 @@ ollama create doku-qwen3-4b -f Modelfile
 ```
 
 Idempotent und wiederaufnehmbar: Jedes Dokument wird einzeln gespeichert; neu bearbeitet wird nur, wenn sich Text, Kopf, Modell, Prompt oder Parameter ändern. Nach einem Abbruch (Laptop schläft, Strom weg) macht `doku index` dort weiter, wo es aufgehört hat. Ist der Server dreimal in Folge nicht erreichbar, bricht der Lauf ab. Es läuft immer nur ein Modul-3-Lauf (Sperre `arbeit/modul3.lock`); läuft schon einer, überspringt `doku lauf` Modul 3. Die Ausgabe enthält nur Anzahlen; die Zusammenfassung jedes Laufs steht in `arbeit/modul3.log`.
+
+**Modul 3b, Themen-Wiki** (vorbereitet, Plan Abschnitt 11, 3b): eine Seite je Thema und Jahr unter `Ablage/wiki/`, dazu eine Überblicksseite je Thema. Das LLM liefert Aussagen mit Quellen als JSON und setzt für Beträge, Daten und Nummern nur Platzhalter auf die Werte aus Modul 2 (`{{D3.W2}}`); das Programm füllt sie ein. Selbst geschriebene Werte, unbekannte Platzhalter und unklare Werte kommen nach „Prüfen“ (Reiter „Wiki“). Eigenes Modell in `config.toml` `[wiki]` (z. B. Gaming-PC), eigener Befehl, läuft als Stapel nachts (`vorlagen/doku-wiki.timer`):
+
+```bash
+uv run doku wiki --plan                              # Seitenplan (nur Anzahlen)
+uv run doku wiki --thema Versicherungen --jahr 2025  # eine Seite
+uv run doku wiki                                     # alle Seiten
+uv run doku wiki --schreiben                         # Werte neu einfüllen, ohne LLM
+uv run python werkzeuge/wiki_vergleich.py --help     # Modellvergleich (Testplan)
+```
 
 **Stammdaten (Wissensmanifest)**, Reiter „Einstellungen“: feste Angaben, die als gesetzt gelten (du, Ehefrau, Kinder, Wohnorte, Fahrzeuge mit Kennzeichen, Verträge mit Nummern). Die Datei liegt in `~/doku/stammdaten.toml`, nicht im Repo (persönliche Daten, zusätzlich in `.gitignore`); Aufbau siehe `src/doku/stammdaten.py`, bearbeiten per Formular oder als TOML-Text. Wirkung:
 
@@ -74,6 +85,7 @@ uv run doku index                                  # nur Modul 3a (Chunks, Embed
 uv run doku index --limit 20                       # Stichprobe: die ersten 20 Dokumente
 uv run doku index --nur chunks                     # nur Chunks und Embeddings, ohne LLM
 uv run doku suche "Kfz-Versicherung Beitrag 2024"  # Hybridsuche
+uv run doku suche "neueste Rechnung" --absender HUK  # Dokumente dieses Absenders zuerst
 uv run doku okf                                    # Ablage mit dem OKF-Prüfer prüfen
 uv run doku web                                    # Weboberfläche auf http://127.0.0.1:8080
 uv run pytest                                      # Tests mit künstlichen Dateien
@@ -93,7 +105,7 @@ Stündlich per systemd (Benutzer-Timer): `vorlagen/doku-lauf.{service,timer}` na
 | `src/doku/lauf.py` | Ablauf, 2 Erkennen (SHA-256, Magic Bytes, Dubletten), Idempotenz, Retry |
 | `src/doku/pdf.py` | 3 PDF-Text je Seite (PyMuPDF), OCR mit Tesseract nur für Seiten mit zu wenig/kaputtem Text |
 | `src/doku/mail.py` | 3 Mails: Kopf, Text/HTML, PDF-Anhänge (mit OCR), weitergeleitete Mails, Werbung |
-| `src/doku/felder.py` | 4/5 Absender, Empfänger, Datum, Betreff per Regeln; Thema per `themen.toml` |
+| `src/doku/felder.py` | 4/5 Absender, Empfänger, Datum (markiertes Briefdatum vor Fristen, nie nach der Änderungszeit der Datei, sonst Prüfen), Betreff per Regeln; Thema per `themen.toml` |
 | `src/doku/schreiben.py` | 6 OKF-`.md` (atomar, fremde Schlüssel und `# Notizen` bleiben), Indexdateien, `log.md` |
 | `src/doku/okf.py` | OKF-Prüfer (Frontmatter, `type`, reservierte Namen, Links), läuft nach jedem Lauf |
 | `src/doku/werte.py` | Modul 2: Werte aus dem Text normalisieren |

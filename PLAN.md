@@ -1,6 +1,8 @@
 # doku-rag – Plan Modul 1: Dokumente in Markdown umwandeln
 
-Stand 08.12.2026, Fassung 3.6 (Kensaku als optionale Schnellsuche über die Ablage). Noch kein Code, nur Plan zur Besprechung.
+Stand 11.12.2026, Fassung 3.7 (Themen-Wiki 3b vorbereitet, wartet auf das starke Modell). Module 1, 2 und 3a sind gebaut.
+
+**Neu in 3.7:** Das Themen-Wiki (Modul 3b) ist bis auf das Modell fertig vorbereitet: Themenliste, Seitenaufbau, Regeldatei, Programm mit Platzhaltern und Prüfen, Seitenplan aus den echten Daten (40 Jahresseiten, 113 LLM-Aufrufe) und Testplan für den Gaming-PC (Abschnitt 11, 3b). Ein Trockenlauf mit dem kleinen 4B-Modell hat den Ablauf bestätigt und gezeigt, dass es die Platzhalterregel nicht zuverlässig einhält.
 
 **Neu gegenüber Fassung 2:** Wir fangen klein an. Modul 1 macht nur eines: Schreiben und E-Mails vom NAS in saubere, sortierte Markdown-Dateien umwandeln. Keine Suche, keine Embeddings, kein LLM. Der bisherige Hybrid-/RAG-Plan wird zu späteren Modulen (Abschnitt 11).
 
@@ -443,7 +445,113 @@ Jede Wiki-Seite ist ein OKF-Konzept (`type: Thema`) mit festen Abschnitten, z. B
 
 **Modell:** Ein gutes Wiki braucht ein starkes Modell. Es muss viele Dokumente gleichzeitig im Blick behalten, Zusammenhänge über Monate erkennen und eine bestehende Seite sauber fortschreiben statt sie neu zu erfinden. Der Modelltest auf dem Laptop (06.12.2026, 30 Altdokumente) hat gezeigt, dass `qwen3:4b-instruct-2507` für die Auswertung einzelner Dokumente gut reicht (31 s je Dokument, 100 % gültiges JSON, 90 % wörtliche Belege). Für das Wiki reicht ein 4B-Modell aber vermutlich nicht; dokumentübergreifende Aufgaben wurden noch nicht getestet. Das Wiki läuft deshalb auf dem Gaming-PC mit dem größten Modell, das dort stabil läuft (30B-A3B, 35B-A3B oder 125B über Colibri). Weil es nachts als Stapel läuft, ist Geschwindigkeit zweitrangig.
 
-**Test vor dem Bau:** Für zwei bis drei Themen (z. B. Versicherungen und Behörden, je ein Jahr) mit jedem Kandidatenmodell eine Wiki-Seite erzeugen. Bewerten: Stimmen alle Aussagen mit den Links überein? Fehlt Wichtiges? Werden Fristen und Widersprüche gefunden? Hält sich das Modell an die Platzhalter für Werte? Erst danach wird 3b gebaut.
+**Vorbereitet am 11.12.2026 (Fassung 3.7): alles außer dem starken Modell.** Der Gaming-PC fehlt noch; das Programm steht und ist an künstlichen Daten getestet. Mit einem anderen Modell ist es nur eine Zeile in `config.toml`.
+
+##### Themenliste
+
+Die Wiki-Themen sind die Themen von Modul 1 (`themen.toml`): Versicherungen, Behörden, Finanzen, Wohnung, Auto, Gesundheit, Arbeit, Verträge und jedes Thema, das du dort neu anlegst. „Unsortiert“ bekommt keine Seite; Dokumente ohne Jahr auch nicht. Wird ein Dokument umsortiert, wandert es beim nächsten Wiki-Lauf auf die andere Seite (beide Seiten werden neu erzeugt). Mit `themen = [...]` in `[wiki]` lässt sich das Wiki auf einige Themen beschränken.
+
+##### Seitenaufbau
+
+```
+Ablage/wiki/
+  index.md                     Liste aller Seiten (ohne type, wie jede index.md)
+  regeln.md                    type: Regeln. Die Regeldatei: geht wörtlich in jeden Prompt, du darfst sie ändern
+  Versicherungen.md            type: Thema. Überblick über alle Jahre (ohne LLM aus den Jahresseiten zusammengestellt)
+  2024/Versicherungen-2024.md  type: Thema. Eine Seite je Thema und Jahr
+```
+
+Jede Jahresseite hat fünf feste Abschnitte, dazu deine Notizen:
+
+| Abschnitt | Inhalt |
+|---|---|
+| Überblick | 2 bis 6 Sätze: worum ging es, wer schrieb, was war wichtig |
+| Verträge und Konten | je Vertrag, Konto, Fahrzeug, Aktenzeichen eine Aussage mit Nummer und Beitrag |
+| Verlauf | je Vorgang eine Aussage, nach Datum sortiert (Datum setzt das Programm aus dem Dokument) |
+| Offen / Fristen | was noch aussteht, nur wenn die Dokumente es nahelegen |
+| Widersprüche | was nicht zusammenpasst (zwei Beiträge für denselben Vertrag, Mahnung trotz Zahlung …) |
+| `# Notizen` | gehört dir, wird nie überschrieben |
+
+Jede Aussage endet mit Links auf ihre Quellen (Datum des Dokuments, Link auf die `.md`, von dort zum Original). Kopf der Seite: `type: Thema`, `sources` (alle eingepflegten Dokumente), `x-doku-thema`, `x-doku-jahr`, `x-doku-wiki` (Anzahl Dokumente, noch offen, Prüfen, verworfene Aussagen ohne Quelle), `status: draft`, solange etwas zu prüfen ist.
+
+##### Wie die Kernregel umgesetzt ist
+
+- **Das LLM antwortet nicht mit Fließtext, sondern mit JSON:** je Abschnitt eine Liste von Aussagen mit `text` und `quellen`. So kann das Programm jede Aussage einzeln prüfen.
+- **Kurze Kürzel statt langer IDs:** Im Prompt heißen die Dokumente `D1`, `D2` …, ihre Werte aus Modul 2 `{{D3.W2}}` (mit Art und Normalwert zur Orientierung) und die Beteiligten aus den Aliasen `{{A1}}`. Lange Hex-IDs schreibt ein Modell leicht falsch ab. Das Programm übersetzt die Antwort in eine **Rohfassung** mit echten IDs (`{{wert:<Dokument-ID 12>#2}}`, `{{akteur:organisationen/…}}`) und speichert sie in `doku.sqlite`.
+- **Einfüllen:** Beim Schreiben der Seite setzt das Programm jeden Wert frisch aus Modul 2 ein (Betrag `1.234,50 EUR`, Datum `14.03.2024`, Kennung wie normalisiert), jeweils als Link auf das Dokument. Korrigierst du einen Wert in Modul 2, steht nach `doku wiki --schreiben` (oder dem nächsten Wiki-Lauf) der korrigierte Wert im Wiki, ohne LLM.
+- **Prüfen:** Aussagen ohne gültige Quelle werden verworfen (gezählt). Nach „Prüfen“ (Reiter „Wiki“, Hinweis im Reiter „Prüfen“) kommen: ein Betrag, Datum oder eine Nummer ab fünf Ziffern im Text, der in den Werten der verlinkten Dokumente nicht vorkommt; ein Platzhalter auf einen unbekannten Wert oder Beteiligten; ein Wert, der in Modul 2 noch unklar ist. Entscheidung je Aussage: „stimmt“ oder „Aussage entfernen“; sie gilt, solange die Aussage gleich lautet.
+- **Einpflegen und Wiederaufnahme:** Je Seite merkt sich das Programm, welche Dokumente mit welchem Stand eingepflegt sind. Neue Dokumente werden in Stapeln (Standard bis 12 Dokumente bzw. 40 000 Zeichen) fortgeschrieben: Das Modell bekommt die bisherige Seite (in Kürzeln), Kopfzeilen der bekannten und den Text der neuen Dokumente. Nach jedem Stapel wird gespeichert; ein Abbruch verliert höchstens einen Stapel. Ändert sich ein schon eingepflegtes Dokument, das Modell oder `regeln.md`, wird die Seite neu erzeugt.
+
+##### Befehle
+
+```bash
+uv run doku wiki --plan                                   # Seitenplan, nur Anzahlen, ohne LLM
+uv run doku wiki --prompt --thema Versicherungen --jahr 2024   # Prompt ansehen (arbeit/wiki/), ohne LLM
+uv run doku wiki --thema Versicherungen --jahr 2024       # eine Seite erzeugen/fortschreiben
+uv run doku wiki                                          # alle Seiten (Stapel, z. B. nachts per doku-wiki.timer)
+uv run doku wiki --neu --thema Auto                       # Seiten ganz neu erzeugen
+uv run doku wiki --schreiben                              # nur neu einfüllen (nach Korrekturen), ohne LLM
+uv run doku wiki --modell qwen3:30b-a3b-instruct-2507 --url http://100.116.246.122:11434/v1   # anderes Modell
+```
+
+Der Wiki-Lauf hat eine eigene Sperre (`arbeit/wiki.lock`) und ein eigenes Protokoll (`arbeit/wiki.log`, nur Anzahlen) und läuft unabhängig von `doku lauf`, weil er ein anderes Modell auf einem anderen Rechner nutzt.
+
+##### Seitenplan aus den vorhandenen Daten
+
+Stand 11.12.2026 (nur Anzahlen, `doku wiki --plan` auf dem Laptop): **40 Jahresseiten und 8 Überblicksseiten** aus 1037 Dokumenten, dazu 163 Dokumente ohne Seite (Unsortiert oder ohne Jahr). Ein vollständiger Erstlauf braucht **113 LLM-Aufrufe** (Stapel von bis zu 12 Dokumenten).
+
+| Thema | Jahresseiten | Dokumente | LLM-Aufrufe |
+|---|---:|---:|---:|
+| Finanzen | 4 | 418 | 38 |
+| Verträge | 6 | 269 | 27 |
+| Versicherungen | 12 | 152 | 19 |
+| Behörden | 6 | 85 | 11 |
+| Gesundheit | 4 | 65 | 8 |
+| Auto | 4 | 22 | 5 |
+| Wohnung | 2 | 17 | 3 |
+| Arbeit | 2 | 9 | 2 |
+| **Summe** | **40** | **1037** | **113** |
+
+Die Dokumente ballen sich stark: 2026 hat 739, 2025 hat 209, alle anderen Jahre zusammen 89 (davon 6 mit Datum 2027, vermutlich Zukunftsdaten, die über „Prüfen“ laufen). Größte Seiten: Finanzen 2026 (362 Dokumente, 31 Aufrufe), Verträge 2026 (187 / 16), Verträge 2025 (73 / 7), Behörden 2026 (64 / 6), Versicherungen 2025 (59 / 5).
+
+**Folgerung:** Die meisten Seiten sind klein. Finanzen 2026 und Verträge 2026 sind für eine Seite zu groß: 31 Mal fortschreiben lässt die Seite wachsen, und Kontoauszüge oder Abrechnungen ergeben viele gleichförmige Aussagen. Vorschlag nach dem Test: Diese beiden Seiten je Vertrag/Konto unterteilen (offene Frage 4) oder Gleichförmiges (monatliche Kontoauszüge) im Verlauf zusammenfassen lassen. Für den Test selbst spielt das keine Rolle.
+
+**Trockenlauf mit `qwen3:4b-instruct-2507` (Laptop, nur Ablauf):** Seite Versicherungen 2027 (3 Dokumente), 91 Sekunden, gültiges JSON, Seite geschrieben, OKF sauber. 9 Aussagen, keine ohne Quelle. Aber: Nur die 3 Aussagen unter „Verträge und Konten“ nutzten Platzhalter, und **4 Aussagen enthielten selbst geschriebene Werte**, die das Programm nach „Prüfen“ gelegt hat. Der Ablauf funktioniert also, und die Prüfung greift; das kleine Modell hält die Platzhalterregel aber nicht zuverlässig ein (44 % Verstöße statt Ziel unter 5 %). Das bestätigt die Annahme, dass das Wiki ein stärkeres Modell braucht.
+
+##### Testplan auf dem Gaming-PC (2 bis 3 Themen)
+
+**Voraussetzungen:** RAM-Fehler behoben (memtester ohne Fehler), Ollama auf dem Gaming-PC über Tailscale erreichbar (`OLLAMA_HOST=0.0.0.0`) und das Modell mit großem Kontext angelegt, sonst schneidet Ollamas OpenAI-Schnittstelle bei 4096 Tokens ab:
+
+```bash
+printf 'FROM qwen3:30b-a3b-instruct-2507-q4_K_M\nPARAMETER num_ctx 32768\nPARAMETER temperature 0\n' > Modelfile
+ollama create doku-wiki-30b -f Modelfile
+```
+
+**Seiten:** drei Jahresseiten mit unterschiedlicher Größe: **Versicherungen 2025** (59 Dokumente, 5 Aufrufe: Verträge, Beiträge, Fortschreiben über mehrere Stapel), **Behörden 2026** (64 Dokumente, 6 Aufrufe: Bescheide und Fristen) und eine kleine Seite aus **Auto** (eine Jahresseite mit ca. 5 bis 15 Dokumenten, für Fahrzeug, Kennzeichen und Stammdaten). Zusammen ca. 12 LLM-Aufrufe je Modell.
+
+**Kandidaten:** 1. Qwen3-30B-A3B-Instruct (lief schon: 27 Tokens/s, ca. 9,4 GB VRAM), 2. Qwen3.6-35B-A3B (Download scheiterte bisher am RAM-Fehler), 3. optional das 125B-Modell über Colibri, wenn es stabil läuft. Zum Vergleich der kleine `qwen3:4b-instruct-2507` vom Laptop.
+
+**Ablauf:**
+1. **Referenz vorab (du, ca. 15 Minuten je Seite):** Für jede Testseite drei bis fünf Dinge notieren, die unbedingt drinstehen müssen (z. B. „Beitragserhöhung Kfz im März“, „Frist Einspruch Steuerbescheid“), dazu ein bekannter Widerspruch, falls es einen gibt.
+2. **Prompt prüfen:** `doku wiki --prompt …` für jede Seite; Größe ansehen (Zeichen / 3,5 ≈ Tokens, muss mit Antwort unter den Kontext passen).
+3. **Vergleichslauf:** `uv run python werkzeuge/wiki_vergleich.py --url http://100.116.246.122:11434/v1 --modell doku-wiki-30b --modell doku-wiki-35b --seite Versicherungen:JJJJ --seite Behörden:JJJJ --seite …`. Je Modell landen unter `arbeit/wikitest/<modell>/` die Seiten, `kennzahlen.json` (Aussagen, verworfen, Prüfen-Funde nach Grund, Sekunden) und `bewertung.csv`.
+4. **Einpflegen testen:** dieselbe größte Seite einmal mit `dok_je_stapel = 30` (in einem Zug) und einmal mit `dok_je_stapel = 4` (in mehreren Schritten fortgeschrieben). Die zweite Fassung darf nicht schlechter sein und keine Aussagen verlieren.
+5. **Bewerten (du):** in `bewertung.csv` je Aussage `richtig`, `falsch` oder `unvollständig`; Referenzpunkte aus Schritt 1 abhaken. Dann `wiki_vergleich.py --auswerten`.
+
+**Bewertung und Entscheidung:**
+
+| Kriterium | Ziel |
+|---|---|
+| Aussagen richtig (inhaltlich, Quelle passt) | mindestens 90 % |
+| Referenzpunkte gefunden | alle Pflichtpunkte, Fristen vollständig |
+| Platzhaltertreue: Funde „Wert im Text ohne Platzhalter“ | unter 5 % der Aussagen |
+| Aussagen ohne Quelle (verworfen) | unter 5 % |
+| Widersprüche | bekannter Widerspruch erkannt, keine erfundenen |
+| Laufzeit | unter 30 Minuten je Seite (nachts unkritisch) |
+| Fortschreiben in Stapeln | gleichwertig zum Bau in einem Zug |
+
+Das kleinste Modell, das alle Ziele erreicht, wird in `config.toml` `[wiki]` eingetragen. Danach Altbestand einmal komplett (`doku wiki`, je nach Modell ein bis mehrere Nächte), dann `doku-wiki.timer` (2 Uhr nachts) einschalten. Erreicht keines die Ziele, bleibt das Wiki aus und die Suche (3a) allein.
+
 
 **Ergebnis von Modul 3:** Chunks, Embeddings und Beziehungen mit Belegen für exakte Treffer, dazu ein Themen-Wiki je Thema und Jahr mit Links auf die Originale.
 
@@ -525,6 +633,6 @@ Das Modell bleibt in jedem Fall über `config.toml` austauschbar (`base_url` + `
 
 1. **NAS-Konto:** am besten ein eigenes Konto mit **nur Leserechten** auf `share/inbox`. Der Name `ls220d692` deutet auf eine Buffalo LinkStation LS220D hin; dort beim Einrichten prüfen, welche SMB-Version das NAS kann (beim Mounten ggf. `vers=2.0` angeben).
 2. **LLM für Modul 3:** wird per Messung entschieden (Abschnitt 11), sobald Modul 2 steht.
-3. **Modell für das Themen-Wiki:** Test an zwei bis drei Themen (Abschnitt 11, 3b), sobald der Gaming-PC stabil läuft.
-4. **Eigene Wiki-Seiten für einzelne Verträge:** ob z. B. die Kfz-Versicherung zusätzlich zur Seite „Versicherungen 2024“ eine eigene Seite bekommt.
+3. **Modell für das Themen-Wiki:** Test an drei Seiten nach dem Testplan (Abschnitt 11, 3b), sobald der Gaming-PC stabil läuft. Das 4B-Modell scheidet nach dem Trockenlauf vom 11.12. aus.
+4. **Eigene Wiki-Seiten für einzelne Verträge:** ob z. B. die Kfz-Versicherung zusätzlich zur Seite „Versicherungen 2024“ eine eigene Seite bekommt. Dringlich für Finanzen 2026 (362 Dokumente) und Verträge 2026 (187), siehe Seitenplan.
 5. **Kensaku-Test:** deutsche Suche, semantische Treffer und MCP an der Ablage prüfen (ca. eine Stunde, Abschnitt 11).
