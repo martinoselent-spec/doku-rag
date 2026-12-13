@@ -10,7 +10,7 @@ from doku import modul3, okf
 from doku.beziehungen import akteur_index as bez_index
 from doku.beziehungen import beleg_finden, eingabetext, norm
 from doku.lauf import lauf
-from doku.suche import Suche, dublette, gruppieren, zeitbezug
+from doku.suche import Absender, Suche, dublette, gruppieren, zeitbezug, zeitraum
 
 from test_modul1 import _status, umgebung  # noqa: F401 (Fixture)
 
@@ -146,6 +146,48 @@ def test_zeitbezug_und_dubletten():
     assert dublette(a, scan, 0.85) and not dublette(a, andere, 0.85) and not dublette(a, spaeter, 0.85)
     info = {"a": a, "b": andere, "c": scan, "d": spaeter}
     assert gruppieren(["a", "b", "c", "d"], info, 0.85) == [["a", "c"], ["b"], ["d"]]
+
+
+def test_zeitraum():
+    assert zeitraum("Was habe ich im November 2026 bei Google Play gekauft?") == "2026-11"
+    assert zeitraum("Rechnung März 2025") == "2025-03"
+    assert zeitraum("Abrechnung 3/2025") == "2025-03" and zeitraum("Abrechnung 11.2026") == "2026-11"
+    assert zeitraum("Steuerbescheid 2024") is None  # Jahr allein: meist das Steuerjahr
+    assert zeitraum("Rechnung über 11.2026,00 EUR") is None and zeitraum("Rechnung November") is None
+
+
+def test_suche_nachschaerfen(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    con = modul3.verbinden(cfg.db_pfad)
+    s = Suche(cfg, con)
+    # zitierte ältere Mail zählt weniger als der eigene Text
+    cid, wert = s.hybrid("Einkommensteuerbescheid Aktenzeichen")[0]
+    con.execute("UPDATE chunks SET art='zitat' WHERE id=?", (cid,))
+    assert dict(s.hybrid("Einkommensteuerbescheid Aktenzeichen"))[cid] == wert * 0.8
+    con.execute("UPDATE chunks SET art='text' WHERE id=?", (cid,))
+    # Akteur mit fremdem Dokument (Modul 2 zu viel zusammengeführt): zählt nur, wo der Name auch steht
+    a = Absender(con)
+    ids, woerter = a.erkennen("neuestes Schreiben der HUK")
+    huk = a.dokumente(ids, woerter)
+    fremd = next(d for (d,) in con.execute("SELECT id FROM dokumente") if d not in huk)
+    con.execute("INSERT INTO dok_akteure (dok, akteur, rolle) VALUES (?,?, 'absender')", (fremd, ids[0]))
+    a = Absender(con)
+    assert fremd in a.doks[ids[0]] and a.dokumente(ids, woerter) == huk
+    # Dokument ohne erkannten Absender, das den Namen nennt: nur bei Fragen mit Zeitbezug dabei
+    eins = sorted(huk)[0]
+    con.execute("DELETE FROM dok_akteure WHERE dok=? AND rolle='absender'", (eins,))
+    a = Absender(con)
+    assert eins not in a.dokumente(ids, woerter) and eins in a.dokumente(ids, woerter, ohne_absender=True)
+    con.rollback()
+    # Monat und Jahr in der Frage: gut passende Dokumente aus diesem Monat zuerst
+    treffer = s.suchen("Schreiben", top=10)
+    daten = [json.loads(t["felder"]).get("datum") or "" for t in treffer]
+    monat = next(d[:7] for d in daten[1:] if d and not daten[0].startswith(d[:7]))
+    namen = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
+             "November", "Dezember"]
+    t = s.suchen(f"Schreiben im {namen[int(monat[5:]) - 1]} {monat[:4]}", top=10)
+    assert (json.loads(t[0]["felder"]).get("datum") or "").startswith(monat)
 
 
 def test_suche_dubletten_und_zeit(umgebung):
