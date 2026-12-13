@@ -7,10 +7,10 @@
   <span class="muted">{% for k,v in zaehl.items() if k!='neu' %}{{ k }}: {{ v }} · {% endfor %}</span>
   <span style="flex:1"></span>
   {% if letzter %}<span class="muted">letzter Lauf {{ letzter.ende[:16].replace('T',' ') }}</span>{% endif %}
-  <span class="muted" title="Modul 3a: Chunks, Embeddings, Beziehungen">· Modul 3a:
-  {% if m3.laeuft %}<span class="tag pruefen">läuft</span> Chunks {{ m3.mit_chunks }}/{{ m3.dokumente }}, Beziehungen {{ m3.ausgewertet + m3.fehler }}/{{ m3.dokumente }}
+  <span class="muted" title="Modul 3a: Textabschnitte, Bedeutungsindex, Beziehungen">· Modul 3a:
+  {% if m3.laeuft %}<span class="tag pruefen">läuft</span> Textabschnitte {{ m3.mit_chunks }}/{{ m3.dokumente }}, Beziehungen {{ m3.ausgewertet + m3.fehler }}/{{ m3.dokumente }}
   {% elif m3.ende %}<span class="tag fertig">fertig</span> {{ m3.ende[:16].replace('T',' ') }}{% else %}noch nicht gelaufen{% endif %}
-  · {{ m3.chunks }} Chunks · {{ m3.belegt }} Beziehungen belegt · <a href="/pruefen?modul=3">{{ m3.pruefen }} prüfen</a>{% if m3.fehler %} · {{ m3.fehler }} Fehler{% endif %}</span>
+  · {{ m3.chunks }} Textabschnitte · {{ m3.belegt }} Beziehungen belegt · <a href="/pruefen?modul=3">{{ m3.pruefen }} prüfen</a>{% if m3.fehler %} · {{ m3.fehler }} Fehler{% endif %}</span>
 </form>
 <form method="post" action="/lauf" class="zeile"><button class="primaer" {{ 'disabled' if laeuft }}>{{ 'Lauf läuft …' if laeuft else 'Lauf starten' }}</button></form>
 <table><tr><th>Datum</th><th>Absender</th><th>Betreff</th><th>Thema</th><th>Typ</th><th>Status</th></tr>

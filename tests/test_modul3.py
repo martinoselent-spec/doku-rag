@@ -26,6 +26,21 @@ def test_chunks_grenzen():
     assert "ﬁ" not in ch.chunks([("original", 1, "Auﬁnanzierung")], p)[0]["text"]
 
 
+def test_textbausteine():
+    mail = ("Sehr geehrter Herr Muster,\nanbei die Rechnung.\nMit freundlichen Grüßen\nPflegedienst\n"
+            "Confidentiality: This e-mail message together with its attachments, if any, is confidential and may\n"
+            "contain information subject to legal privilege. If you are not the intended recipient, delete it.")
+    assert ch.bausteine_entfernen(mail) == "Sehr geehrter Herr Muster,\nanbei die Rechnung.\nMit freundlichen Grüßen\nPflegedienst"
+    hinweis = ("Steuernummer: 151/153\nDatenschutzhinweis:\nDiese Nachricht beinhaltet vertrauliche Informationen.\n"
+               "Von: Max <m@x.de>\nBetreff: Frage")
+    assert ch.bausteine_entfernen(hinweis) == "Steuernummer: 151/153\nVon: Max <m@x.de>\nBetreff: Frage"
+    assert ch.bausteine_entfernen("Gesendet von Outlook für Android") == ""
+    assert ch.bausteine_entfernen("Die Unterlagen sind vertraulich zu behandeln.") == "Die Unterlagen sind vertraulich zu behandeln."
+    teile = ch.chunks([("original", None, "Hallo,\n\nTermin am Montag.\n\nThe information in this email is "
+                                         "confidential. It is intended solely for the addressee.")], ch.Packer())
+    assert "confidential" not in teile[0]["text"] and "Termin am Montag." in teile[0]["text"]
+
+
 def test_beleg_woertlich():
     st = [("original", 1, "Sehr geehrter Herr Muster,\nanbei erhalten Sie den Be-\nscheid für 2025."),
           ("anhang-1", 2, "Die Prämie beträgt „120,00 €“ jährlich.")]

@@ -17,6 +17,19 @@ KOPF_VON = re.compile(r"^\s*\*?(Von|From)\s*:\*?\s+\S", re.I)
 KOPF_FOLGE = re.compile(r"^\s*\*?(Gesendet|Datum|Date|Sent|An|To|Betreff|Subject|Cc)\s*:", re.I)
 ZAHL = re.compile(r"\d[\d.,]*")
 
+# Textbausteine in Mails (Vertraulichkeitshinweise, Druck-/Virenhinweise, „Gesendet von …“). Sie tragen keinen
+# Inhalt, sind oft englisch und würden sonst als Textstelle eines Treffers erscheinen.
+BAUSTEIN = re.compile((
+    r"\b(?:is|are) confidential\b|intended (?:solely|only) for|not the intended recipient|"
+    r"received this (?:e-?mail|message|communication) in error|confidentiality notice|"
+    r"toute reproduction|think before you print|save paper|"
+    r"vertrauliche (?:und/oder rechtlich geschützte )?informationen|nicht der (?:richtige|beabsichtigte) (?:adressat|empfänger)|"
+    r"(?:e-?mail|nachricht|information in dieser e-?mail) ist vertraulich|irrtümlich erhalten|irrtümlichen erhalt|"
+    r"fälschlicherweise erhalten|privilegierte/vertrauliche|ausschließlich für den (?:adressaten|empfänger)|nur für die genannten empfänger|"
+    r"unbefugte (?:weitergabe|nutzung|kopie)|virenbefallener|unverschlüsselte mails und attachments|"
+    r"denken sie an die umwelt|bevor sie diese (?:e-?mail|nachricht) ausdrucken|"
+    r"^\s*(?:gesendet von|sent from) (?:outlook|meinem|my|mail|yahoo|gmx|web\.de)").replace(" ", r"\s+"), re.I | re.M)
+
 
 @dataclass
 class Block:
@@ -52,11 +65,40 @@ def _tabellenzeile(z: str) -> bool:
     return len(ZAHL.findall(z)) >= 2 and len(z.split()) <= 14 or len(re.split(r"\s{3,}|\t", z)) >= 3
 
 
+BAUSTEIN_TITEL = re.compile(r"(?:Datenschutzhinweis|Hinweis|Rechtlicher Hinweis|Confidentiality|Disclaimer|"
+                            r"Vertraulichkeit)e?\s*:?\s*$", re.I)
+BAUSTEIN_ENDE = re.compile(r"[-–_ ]*(?:Ursprüngliche Nachricht|Original Message|Weitergeleitete Nachricht)|"
+                           r"\b(?:Von|From)\s*:|\bSehr geehrte|\bHallo\b|\n\s*\n")
+
+
+def bausteine_entfernen(text: str) -> str:
+    """Schneidet Textbausteine aus: vom Satzanfang des Treffers bis zum nächsten Mailkopf, zur nächsten Anrede
+    oder zum Absatzende. Inhalt davor und danach bleibt."""
+    pos = 0
+    while m := BAUSTEIN.search(text, pos):
+        vor = text[:m.start()]
+        start = max(vor.rfind(". "), vor.rfind("\n"), vor.rfind("*** ")) + 1
+        if t := BAUSTEIN_TITEL.search(text[:start].rstrip()):
+            start = t.start()
+        ende = BAUSTEIN_ENDE.search(text, m.end())
+        ende = ende.start() if ende else len(text)
+        text = text[:start].rstrip() + ("\n" if start and ende < len(text) else "") + text[ende:].lstrip(" ")
+        pos = start
+    return text.strip()
+
+
+def ohne_bausteine(text: str) -> str:
+    """Text ohne Textbausteine, absatzweise (für die Textstelle eines Treffers)."""
+    return "\n\n".join(t for a in re.split(r"\n\s*\n", text) if (t := bausteine_entfernen(a)))
+
+
 def absaetze(text: str, quelle: str, seite, art: str = "text", teil: int = 0) -> list[Block]:
     """Teilt an Leerzeilen; zusammenhängende Tabellenzeilen werden ein eigener Block."""
     bloecke = []
     for m in re.finditer(r"\S(?:.*?\S)?(?=\n\s*\n|\s*$)", text, re.S):
-        roh = m.group(0)
+        roh = bausteine_entfernen(m.group(0))
+        if not roh:
+            continue
         zeilen = roh.splitlines()
         tabelle = len(zeilen) >= 3 and sum(map(_tabellenzeile, zeilen)) >= 0.6 * len(zeilen)
         bloecke.append(Block(roh, quelle, seite, "tabelle" if tabelle and art == "text" else art, teil))
