@@ -14,6 +14,7 @@ import fcntl
 import hashlib
 import json
 import re
+import sqlite3
 import struct
 import time
 from contextlib import contextmanager
@@ -76,9 +77,11 @@ CREATE TABLE IF NOT EXISTS beziehungen (
 CREATE INDEX IF NOT EXISTS bez_dok ON beziehungen(dok);
 CREATE TABLE IF NOT EXISTS bez_entscheidungen (
     dok TEXT, schluessel TEXT, entscheidung TEXT, zeit TEXT,   -- bestaetigt | verworfen
+    subjekt TEXT, relation TEXT, objekt TEXT, beleg TEXT, quelle TEXT, seite INTEGER,   -- die entschiedene Beziehung
     PRIMARY KEY (dok, schluessel)
 );
 """
+_INHALT = ("subjekt", "relation", "objekt", "beleg", "quelle", "seite")
 
 
 def einstellungen(cfg) -> dict:
@@ -88,6 +91,11 @@ def einstellungen(cfg) -> dict:
 def verbinden(pfad):
     con = modul2.verbinden(pfad)  # Akteure und Aliase aus Modul 2
     con.executescript(SCHEMA)
+    spalten = {r[1] for r in con.execute("PRAGMA table_info(bez_entscheidungen)")}
+    for k in _INHALT:  # ältere Datenbanken: Entscheidungen hatten nur den Schlüssel
+        if k not in spalten:
+            con.execute(f"ALTER TABLE bez_entscheidungen ADD COLUMN {k} {'INTEGER' if k == 'seite' else 'TEXT'}")
+    con.commit()
     return con
 
 
@@ -304,38 +312,125 @@ def beziehungen_dokument(cfg, con, c, d, modell: llm.Llm, idx: dict, akteure: di
                          round(time.time() - t0, 1), db.jetzt()))
         return "fehler"
     liste = bez.auswerten(antwort, stuecke, idx)
-    entscheidungen = {r["schluessel"]: r["entscheidung"] for r in con.execute(
-        "SELECT schluessel, entscheidung FROM bez_entscheidungen WHERE dok=?", (d["id"],))}
+    for b in liste:
+        b["schluessel"] = bez_schluessel(b)
     with con:
-        con.execute("DELETE FROM beziehungen WHERE dok=?", (d["id"],))
-        for i, b in enumerate(liste, 1):
-            s = bez_schluessel(b)
-            if s in entscheidungen:
-                b["status"] = entscheidungen[s]
-            elif b["status"] == "belegt" and bez.stamm_konflikt(b, akteure):
+        liste = entscheidungen_anwenden(con, d["id"], liste, idx)
+        for b in liste:
+            if b["status"] == "belegt" and bez.stamm_konflikt(b, akteure):
                 b.update(status="pruefen", grund=bez.KONFLIKT)
-            con.execute("INSERT INTO beziehungen (dok, nr, schluessel, subjekt, subjekt_akteur, relation, objekt, "
-                        "objekt_akteur, beleg, quelle, seite, status, grund) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (d["id"], i, s, b["subjekt"], b["subjekt_akteur"], b["relation"], b["objekt"],
-                         b["objekt_akteur"], b["beleg"], b["quelle"], b["seite"], b["status"], b.get("grund")))
+        _bez_schreiben(con, d["id"], liste)
         con.execute("INSERT OR REPLACE INTO bez_stand (dok, eingabe, status, fehler, versuche, gekuerzt, sekunden, "
                     "md_stand, zeit) VALUES (?,?,'ok',NULL,?,?,?,NULL,?)",
                     (d["id"], eingabe, versuche, int(gekuerzt), round(time.time() - t0, 1), db.jetzt()))
     return "neu"
 
 
+def _bez_schreiben(con, doc_id, liste):
+    con.execute("DELETE FROM beziehungen WHERE dok=?", (doc_id,))
+    for i, b in enumerate(liste, 1):
+        con.execute("INSERT INTO beziehungen (dok, nr, schluessel, subjekt, subjekt_akteur, relation, objekt, "
+                    "objekt_akteur, beleg, quelle, seite, status, grund) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (doc_id, i, b["schluessel"], b["subjekt"], b["subjekt_akteur"], b["relation"], b["objekt"],
+                     b["objekt_akteur"], b["beleg"], b["quelle"], b["seite"], b["status"], b.get("grund")))
+
+
+def _aussage(b, idx) -> tuple:
+    """Was eine Beziehung sagt, ohne den Wortlaut des Belegs: Relation und beide Seiten (Akteur, sonst Name)."""
+    return (b["relation"], bez.akteur_von(b["subjekt"], idx) or bez.norm(b["subjekt"] or ""),
+            bez.akteur_von(b["objekt"], idx) or bez.norm(b["objekt"] or ""))
+
+
+def entscheidungen_anwenden(con, doc_id, liste, idx) -> list:
+    """Deine Entscheidungen auf (neu erzeugte) Beziehungen übertragen. Erst über den Schlüssel, sonst über die
+    Aussage, denn bei einem Neulauf gibt das LLM den Beleg oft mit etwas anderen Worten wieder. Die Entscheidung
+    wandert dann auf den neuen Schlüssel. Bestätigtes, das das LLM diesmal nicht liefert, bleibt mit dem alten
+    Beleg stehen. Gibt die (ggf. ergänzte) Liste zurück; jeder Eintrag braucht „schluessel“."""
+    offen = {r["schluessel"]: dict(r) for r in con.execute(
+        "SELECT * FROM bez_entscheidungen WHERE dok=?", (doc_id,))}
+    for b in liste:
+        if b["schluessel"] in offen:
+            b.update(status=offen.pop(b["schluessel"])["entscheidung"], grund=None)
+    nach_aussage = {}
+    for e in offen.values():
+        if e["relation"]:
+            nach_aussage.setdefault(_aussage(e, idx), []).append(e)
+    for b in liste:
+        if b["status"] in ("bestaetigt", "verworfen") or not nach_aussage.get(_aussage(b, idx)):
+            continue
+        e = nach_aussage[_aussage(b, idx)].pop(0)
+        del offen[e["schluessel"]]
+        b.update(status=e["entscheidung"], grund=None)
+        con.execute("UPDATE OR REPLACE bez_entscheidungen SET schluessel=?, beleg=?, quelle=?, seite=? "
+                    "WHERE dok=? AND schluessel=?",
+                    (b["schluessel"], b["beleg"], b["quelle"], b["seite"], doc_id, e["schluessel"]))
+    for e in offen.values():
+        if e["entscheidung"] == "bestaetigt" and e["relation"]:
+            liste.append({**{k: e[k] for k in _INHALT}, "schluessel": e["schluessel"], "status": "bestaetigt",
+                          "subjekt_akteur": bez.akteur_von(e["subjekt"], idx), "grund": None,
+                          "objekt_akteur": bez.akteur_von(e["objekt"], idx)})
+    return liste
+
+
 def entscheiden(con, doc_id, schluessel, entscheidung):
     """entscheidung: bestaetigt | verworfen | None (zurücknehmen)."""
     with con:
         if entscheidung:
-            con.execute("INSERT OR REPLACE INTO bez_entscheidungen VALUES (?,?,?,?)",
-                        (doc_id, schluessel, entscheidung, db.jetzt()))
+            r = con.execute(f"SELECT {', '.join(_INHALT)} FROM beziehungen WHERE dok=? AND schluessel=?",
+                            (doc_id, schluessel)).fetchone()
+            inhalt = [r[k] for k in _INHALT] if r else [None] * len(_INHALT)
+            con.execute(f"INSERT OR REPLACE INTO bez_entscheidungen (dok, schluessel, entscheidung, zeit, "
+                        f"{', '.join(_INHALT)}) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (doc_id, schluessel, entscheidung, db.jetzt(), *inhalt))
         else:
             con.execute("DELETE FROM bez_entscheidungen WHERE dok=? AND schluessel=?", (doc_id, schluessel))
         for r in con.execute("SELECT id, quelle FROM beziehungen WHERE dok=? AND schluessel=?",
                              (doc_id, schluessel)).fetchall():
             status = entscheidung or ("belegt" if r["quelle"] else "pruefen")
             con.execute("UPDATE beziehungen SET status=? WHERE id=?", (status, r["id"]))
+
+
+def entscheidungen_reparieren(cfg, con, sicherungen=(), log=print) -> dict:
+    """Für Entscheidungen von vor diesem Fix, die nur den Schlüssel kannten: die entschiedene Beziehung aus der
+    Datenbank oder aus Sicherungen (neueste zuerst) nachtragen und die Entscheidungen neu anwenden. Ohne LLM."""
+    z = {"ohne_inhalt": 0, "nachgetragen": 0, "dokumente_geaendert": 0}
+    quellen = [con] + [sqlite3.connect(f"file:{p}?mode=ro", uri=True) for p in sicherungen]
+    for q in quellen[1:]:
+        q.row_factory = sqlite3.Row
+    leer = con.execute("SELECT dok, schluessel FROM bez_entscheidungen WHERE relation IS NULL").fetchall()
+    z["ohne_inhalt"] = len(leer)
+    with con:
+        for e in leer:
+            for q in quellen:
+                r = q.execute(f"SELECT {', '.join(_INHALT)} FROM beziehungen WHERE dok=? AND schluessel=?",
+                              (e["dok"], e["schluessel"])).fetchone()
+                if r:
+                    con.execute(f"UPDATE bez_entscheidungen SET {', '.join(k + '=?' for k in _INHALT)} "
+                                "WHERE dok=? AND schluessel=?", (*[r[k] for k in _INHALT], e["dok"], e["schluessel"]))
+                    z["nachgetragen"] += 1
+                    break
+    akteure = akteure_laden(con)
+    idx = bez.akteur_index(akteure)
+    geaendert = []
+    with con:
+        for (doc_id,) in con.execute("SELECT DISTINCT dok FROM bez_entscheidungen").fetchall():
+            if not con.execute("SELECT 1 FROM bez_stand WHERE dok=?", (doc_id,)).fetchone():
+                continue
+            liste = dok_beziehungen(con, doc_id)
+            vorher = [(b["schluessel"], b["status"]) for b in liste]
+            for b in liste:  # Status ohne passende Entscheidung: wie vom LLM
+                if b["status"] in ("bestaetigt", "verworfen"):
+                    b["status"] = "belegt" if b["quelle"] else "pruefen"
+            liste = entscheidungen_anwenden(con, doc_id, liste, idx)
+            if [(b["schluessel"], b["status"]) for b in liste] != vorher:
+                _bez_schreiben(con, doc_id, liste)
+                geaendert.append(doc_id)
+    z["dokumente_geaendert"] = len(geaendert)
+    docs = [d for d in _dokumente(con) if d["id"] in set(geaendert)]
+    z["md_geaendert"] = md_alle(cfg, con, docs, akteure)
+    log(f"Entscheidungen: {z['ohne_inhalt']} ohne Inhalt, {z['nachgetragen']} nachgetragen, "
+        f"{z['dokumente_geaendert']} Dokumente neu zugeordnet, {z['md_geaendert']} .md geändert")
+    return z
 
 
 def dok_beziehungen(con, doc_id) -> list[dict]:

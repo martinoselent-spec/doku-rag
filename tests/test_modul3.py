@@ -1,11 +1,13 @@
 """Modul 3a: Chunks, Embeddings, Suche, Beziehungen (künstliche Daten, LLM und Embeddings ersetzt)."""
 
 import json
+import sqlite3
 
 import yaml
 
 from doku import chunks as ch
 from doku import modul3, okf
+from doku.beziehungen import akteur_index as bez_index
 from doku.beziehungen import beleg_finden, eingabetext, norm
 from doku.lauf import lauf
 from doku.suche import Suche, dublette, gruppieren, zeitbezug
@@ -91,6 +93,35 @@ def test_modul3_im_lauf(umgebung, server):
     assert {b["status"] for b in modul3.dok_beziehungen(con, brief["id"])} == {"belegt", "bestaetigt"}
     assert "Ende April" in (cfg.ablage / brief["md_pfad"]).read_text(encoding="utf-8")
     assert brief["id"] not in modul3.pruefen_je_dok(con)
+
+    # Neulauf mit anders formuliertem Beleg: Entscheidung bleibt über die Aussage erhalten und wandert mit
+    idx = bez_index(modul3.akteure_laden(con))
+    bestaetigt = [b for b in modul3.dok_beziehungen(con, brief["id"]) if b["status"] == "bestaetigt"][0]
+    neu = {**bestaetigt, "beleg": bestaetigt["beleg"] + " (anders)", "status": "pruefen", "grund": "x"}
+    neu["schluessel"] = modul3.bez_schluessel(neu)
+    with con:
+        liste = modul3.entscheidungen_anwenden(con, brief["id"], [neu], idx)
+    assert [b["status"] for b in liste] == ["bestaetigt"] and liste[0]["grund"] is None
+    assert con.execute("SELECT schluessel FROM bez_entscheidungen WHERE dok=?",
+                       (brief["id"],)).fetchone()[0] == neu["schluessel"]
+    # liefert das LLM die Beziehung gar nicht mehr, bleibt sie bestätigt stehen
+    with con:
+        liste = modul3.entscheidungen_anwenden(con, brief["id"], [], idx)
+    assert [(b["status"], b["relation"]) for b in liste] == [("bestaetigt", bestaetigt["relation"])]
+
+    # alte Entscheidung (nur Schlüssel, Beziehung inzwischen weg): Reparatur holt sie aus einer Sicherung
+    sicherung = cfg.home / "sicherung.sqlite"
+    with sqlite3.connect(sicherung) as s:
+        s.execute("CREATE TABLE beziehungen (dok, schluessel, subjekt, relation, objekt, beleg, quelle, seite)")
+        s.execute("INSERT INTO beziehungen VALUES (?,?,?,?,?,?,?,?)", (brief["id"], "altschluessel",
+                  bestaetigt["subjekt"], bestaetigt["relation"], bestaetigt["objekt"], "alter Beleg", "original", 1))
+    with con:
+        con.execute("DELETE FROM bez_entscheidungen")
+        con.execute("INSERT INTO bez_entscheidungen (dok, schluessel, entscheidung, zeit) VALUES (?,?,?,?)",
+                    (brief["id"], "altschluessel", "verworfen", "2026-12-12"))
+    z = modul3.entscheidungen_reparieren(cfg, con, [sicherung], log=lambda *_: None)
+    assert z["nachgetragen"] == 1 and z["dokumente_geaendert"] == 1
+    assert "verworfen" in {b["status"] for b in modul3.dok_beziehungen(con, brief["id"])}
 
 
 def test_suche_hybrid(umgebung):
