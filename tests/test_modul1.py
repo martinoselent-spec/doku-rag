@@ -322,3 +322,33 @@ def test_liste_fehlender_anhaenge(umgebung):
     lauf(cfg, ohne_nas=True, log=lambda *_: None)
     liste = fehlende_anhaenge(cfg, con)
     assert [(x["anhang"], x["mail"]) for x in liste] == [("Beitragsrechnung.pdf", "Inbox/leer-anhang.eml")]
+
+
+def test_geprueftes_bleibt_aus_pruefen_auch_nach_neulauf(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    from fastapi.testclient import TestClient
+    import doku.web
+    web = importlib.reload(doku.web)
+    c = TestClient(web.app)
+    s = _status(con)
+    mail_id, brief_id = s["kaputt-anhang.eml"]["id"], s["scan.pdf"]["id"]
+    # offene Beziehung (Modul 3) hält ein Dokument sonst in „Prüfen“
+    con.execute("INSERT OR REPLACE INTO bez_stand (dok, status) VALUES (?, 'fehler')", (brief_id,))
+    con.commit()
+    assert {mail_id, brief_id} <= {d["id"] for d in web._liste("pruefen")}
+
+    c.post(f"/dok/{mail_id}/felder", data={"absender": "HUK", "betreff": "Rechnung", "thema": "Finanzen"})
+    c.post(f"/dok/{brief_id}/geprueft")
+    offen = {d["id"] for d in web._liste("pruefen")}
+    assert mail_id not in offen and brief_id not in offen
+
+    # Neulauf mit neuem Lesen (setzt verified_at zurück): bleibt trotzdem draußen
+    for p in (cfg.arbeit / "lesung").glob("*.json"):
+        p.unlink()
+    con.execute("UPDATE dokumente SET version=0")
+    con.commit()
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    assert db.dok(con, brief_id)["verified_at"] is None
+    offen = {d["id"] for d in web._liste("pruefen")}
+    assert mail_id not in offen and brief_id not in offen

@@ -70,6 +70,9 @@ def _liste(status=None, q=None):
                " OR id IN (SELECT dok FROM beziehungen WHERE status='pruefen')" \
                " OR id IN (SELECT dok FROM bez_stand WHERE status='fehler'))"
         sql += " AND status IN ('pruefen','fertig')"
+        # von Hand Geprüftes (Felder gespeichert oder „Geprüft“) bleibt draußen, auch nach einem Neulauf
+        sql += " AND verified_at IS NULL AND id NOT IN (SELECT id FROM korrekturen WHERE feld IN " \
+               "('geprueft','absender','empfaenger','datum','betreff'))"
     elif status:
         sql += " AND status=?"
         args.append(status)
@@ -175,6 +178,7 @@ def felder_speichern(doc_id: str, absender: str = Form(""), empfaenger: str = Fo
     for k, v in (("absender", absender), ("empfaenger", empfaenger), ("datum", datum),
                  ("betreff", betreff), ("thema", thema)):
         db.korrektur_setzen(con, doc_id, k, v.strip())
+    db.korrektur_setzen(con, doc_id, "geprueft", db.jetzt())  # nicht mehr in „Prüfen“
     _neu(con, doc_id)
     return RedirectResponse(f"/dok/{doc_id}", 303)
 
@@ -192,7 +196,7 @@ def ocr(doc_id: str, dpi: int = Form(400), sprachen: str = Form("deu+eng")):
 def geprueft(doc_id: str):
     con = _con()
     con.execute("UPDATE dokumente SET verified_at=?, version=0 WHERE id=?", (db.jetzt(), doc_id))
-    con.commit()
+    db.korrektur_setzen(con, doc_id, "geprueft", db.jetzt())  # bleibt, auch wenn ein Neulauf verified_at löscht
     _neu(con, doc_id)
     return RedirectResponse("/pruefen", 303)
 
