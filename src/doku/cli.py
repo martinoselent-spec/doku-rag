@@ -1,4 +1,4 @@
-"""Befehle: doku lauf | doku anhaenge-fehlen | doku werte | doku index | doku wiki | doku suche | doku okf | doku web"""
+"""Befehle: doku lauf | doku anhaenge-fehlen | doku entscheidungen-reparieren | doku werte | doku index | doku wiki | doku suche | doku okf | doku web"""
 
 import argparse
 import json
@@ -36,6 +36,10 @@ def main():
     wk.add_argument("--modell", help="anderes Modell als in config.toml [wiki] (z. B. für den Modellvergleich)")
     wk.add_argument("--url", help="anderer OpenAI-kompatibler Endpunkt als in config.toml [wiki]")
     sub.add_parser("okf", help="Ablage mit dem OKF-Prüfer prüfen")
+    er = sub.add_parser("entscheidungen-reparieren",
+                        help="Beziehungs-Entscheidungen nach einem Neulauf wieder zuordnen (ohne LLM)")
+    er.add_argument("--sicherung", nargs="*", default=None,
+                    help="doku.sqlite aus Sicherungen (Standard: alle sicherung-*/doku.sqlite, neueste zuerst)")
     sub.add_parser("anhaenge-fehlen", help="Mail-Anhänge, die in der Mail-Datei leer sind (Tabelle, tabgetrennt)")
     w = sub.add_parser("web", help="Weboberfläche starten")
     w.add_argument("--port", type=int)
@@ -104,6 +108,11 @@ def main():
                 print("Wiki-Lauf läuft schon (arbeit/wiki.lock)", file=sys.stderr)
                 sys.exit(3)
             sys.exit(1 if "abbruch" in z else 0)
+    elif a.befehl == "entscheidungen-reparieren":
+        from . import modul3
+        sicherungen = a.sicherung if a.sicherung is not None else sorted(
+            cfg.home.glob("sicherung-*/doku.sqlite"), key=lambda p: p.stat().st_mtime, reverse=True)
+        modul3.entscheidungen_reparieren(cfg, modul3.verbinden(cfg.db_pfad), sicherungen)
     elif a.befehl == "anhaenge-fehlen":
         from .lauf import fehlende_anhaenge
         print("datum\tabsender\tbetreff\tanhang\tgroesse\tmail")
