@@ -9,7 +9,11 @@ Fragen nach „letzte/neueste“ oder „älteste“ ordnen die besten Treffer n
 Absender: Nennt die Frage einen Absender („neuestes Schreiben der HUK“), stehen dessen Dokumente vorn. Erkannt wird
 über die Akteure aus Modul 2 (Name, Schreibweisen, Schlüssel), also auch über zusammengeführte Schreibweisen.
 Bleibt außer Absender und Zeitbezug nichts Inhaltliches übrig, werden alle Dokumente des Absenders nach Datum
-geordnet. Dokumente anderer Absender folgen danach, gehen also nicht verloren."""
+geordnet. Dokumente anderer Absender folgen danach, gehen also nicht verloren. Zählen nur Dokumente des Akteurs, in denen
+das erkannte Wort auch steht (Modul 2 fasst manchmal zu viel zusammen), solange es solche gibt.
+
+Nennt die Frage Monat und Jahr („im November 2026“), stehen gut passende Dokumente aus diesem Monat vorn. Zitierte
+ältere Mails in einer Antwort (Chunk-Art „zitat“) zählen etwas weniger als der eigene Text."""
 
 import json
 import re
@@ -43,6 +47,10 @@ ORG_ALLGEMEIN = set("""amt kasse bank versicherung versicherungen verwaltung ver
 schule gericht stadt gemeinde kreis werke service gesellschaft institut stiftung agentur kanzlei apotheke
 krankenhaus post energie immobilien club online shop group gruppe stadtwerke steuerberater hausverwaltung
 finanz finanzen deutsche deutschland""".split())
+MONATE = {m: i + 1 for i, m in enumerate(("januar", "februar", "maerz", "april", "mai", "juni", "juli", "august",
+                                          "september", "oktober", "november", "dezember"))}
+MONATE |= {"jan": 1, "feb": 2, "mrz": 3, "apr": 4, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "sept": 9, "okt": 10,
+           "nov": 11, "dez": 12, "jaenner": 1}
 ORG_ENDUNG = ("versicherung", "versicherungen", "kasse", "bank", "amt", "gesellschaft", "verwaltung", "werke")
 
 
@@ -62,6 +70,17 @@ def zeitbezug(frage: str) -> str | None:
     if woerter & ALT:
         return "alt"
     return None
+
+
+def zeitraum(frage: str) -> str | None:
+    """'JJJJ-MM', wenn die Frage einen Monat mit Jahr nennt („im November 2026“, „11/2026“, „11.2026“), sonst None.
+    Ein Jahr allein zählt nicht: „Steuerbescheid 2024“ meint meist das Steuerjahr, nicht das Datum des Briefs."""
+    w = _woerter(frage)
+    for a, b in zip(w, w[1:]):
+        if a in MONATE and re.fullmatch(r"(19|20)\d\d", b):
+            return f"{b}-{MONATE[a]:02d}"
+    m = re.search(r"(?<![\d.,/])(0?[1-9]|1[0-2])[./](20\d\d)(?![\d.,/])", frage)
+    return f"{m[2]}-{int(m[1]):02d}" if m else None
 
 
 def dublette(a: dict, b: dict, schwelle: float) -> bool:
@@ -154,6 +173,27 @@ class Absender:
         von = set().union(*(self.doks[a] for a in self.woerter[t]))
         return not mit or len(mit & von) >= ANTEIL_NAME * len(mit)
 
+    def dokumente(self, ids: list[str], woerter: set[str], ohne_absender: bool = False) -> set[str]:
+        """Dokumente der Akteure, in denen eines der erkannten Wörter steht (Text, Kopf oder Absender-Feld); steht es
+        in keinem, alle. Schützt vor Akteuren, die Modul 2 mit fremden Schreibweisen zusammengeführt hat.
+        ohne_absender: dazu Dokumente ganz ohne erkannten Absender, in denen das Wort steht (Briefkopf nicht gelesen);
+        nur für Fragen mit Zeitbezug, sonst verdrängen bloße Erwähnungen die echten Schreiben."""
+        alle = set().union(*(self.doks[a] for a in ids)) if ids else set()
+        if not alle or not woerter or self.con is None:
+            return alle
+        ohne = set() if not ohne_absender else {r[0] for r in self.con.execute(
+            "SELECT DISTINCT c.dok FROM chunks_fts f JOIN chunks c ON c.id=f.rowid WHERE chunks_fts MATCH ? AND "
+            "c.dok NOT IN (SELECT dok FROM dok_akteure WHERE rolle='absender')",
+            (" OR ".join('"' + w + '"' for w in sorted(woerter)),))}
+        alle |= ohne
+        mit, ph = set(), ",".join("?" * len(alle))
+        for d, text in self.con.execute(f"SELECT dok, coalesce(kopf,'') || ' ' || text FROM chunks WHERE dok IN ({ph}) "
+                                        f"UNION ALL SELECT id, felder FROM dokumente WHERE id IN ({ph})",
+                                        [*alle, *alle]):
+            if d not in mit and woerter & set(_woerter(text)):
+                mit.add(d)
+        return mit or alle
+
     def erkennen(self, frage: str, ausdruecklich: bool = False) -> tuple[list[str], set[str]]:
         """(Akteur-IDs, Wörter der Frage, die zum Absender gehören). ausdruecklich: Text aus dem Feld „Absender“,
         dort genügt jedes passende Wort."""
@@ -179,6 +219,7 @@ class Suche:
         self.einbetter = llm.Einbetter(self.c)
         self.k = self.c.get("kandidaten", 50)
         self.rrf_k = self.c.get("rrf_k", 60)
+        self.zitat = self.c.get("zitat_gewicht", 0.8)
 
     def _frage_vektor(self, frage: str):
         if getattr(self, "_fv", (None,))[0] != frage:
@@ -225,6 +266,10 @@ class Suche:
         for liste in quellen:
             for rang, cid in enumerate(liste):
                 punkte[cid] = punkte.get(cid, 0) + 1 / (self.rrf_k + rang + 1)
+        if punkte and self.zitat != 1:  # zitierte ältere Mail: gehört eigentlich zu einem anderen Dokument
+            for (cid,) in self.con.execute(f"SELECT id FROM chunks WHERE art='zitat' AND id IN "
+                                           f"({','.join('?' * len(punkte))})", list(punkte)):
+                punkte[cid] *= self.zitat
         return sorted(punkte.items(), key=lambda kv: -kv[1])
 
     def _info(self, doks: list[str]) -> dict[str, dict]:
@@ -256,7 +301,8 @@ class Suche:
         ids, abs_woerter = abs_.erkennen(absender, True) if absender and absender.strip() else abs_.erkennen(frage)
         self.absender = [abs_.namen[a] for a in ids]
         self.absender_woerter = abs_woerter
-        abs_doks = set().union(*(abs_.doks[a] for a in ids)) if ids else set()
+        richtung = zeitbezug(frage)
+        abs_doks = abs_.dokumente(ids, abs_woerter, ohne_absender=bool(richtung))
         liste = self.hybrid(frage)
         if abs_doks:  # die Dokumente des Absenders zuerst: eigene Suche nur über deren Chunks
             erlaubt = self._absender_chunks(abs_doks)
@@ -273,7 +319,6 @@ class Suche:
             for cid, wert in liste:
                 if cid in dok_von and cid not in baustein:
                     bester.setdefault(dok_von[cid], (cid, wert))
-        richtung = zeitbezug(frage)
         if abs_doks and richtung and not self._inhalt(frage, abs_woerter):
             # „neuestes Schreiben der HUK“: alle Dokumente des Absenders kommen in Frage, nicht nur die Treffer
             fehlt = [d for d in abs_doks if d not in bester]
@@ -289,6 +334,12 @@ class Suche:
         for i in info.values():  # ein Datum in der Zukunft ist ein Lesefehler: zählt beim Ordnen nicht
             if i["datum"] and i["datum"] > heute:
                 i["datum"] = None
+        monat = zeitraum(frage)
+        if monat and gruppen:  # „im November 2026“: gut passende Dokumente aus diesem Monat zuerst
+            grenze = bester[gruppen[0][0]][1] * self.c.get("zeit_anteil", 0.6)
+            vorn = [g for g in gruppen[:self.c.get("zeit_kandidaten", 10)] if bester[g[0]][1] >= grenze
+                    and any((info[x]["datum"] or "").startswith(monat) for x in g)]
+            gruppen = vorn + [g for g in gruppen if g not in vorn]
         if richtung and gruppen:
             n = self.c.get("zeit_kandidaten", 10)
             grenze = bester[gruppen[0][0]][1] * self.c.get("zeit_anteil", 0.6)
