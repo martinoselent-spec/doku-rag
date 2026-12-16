@@ -13,6 +13,7 @@ import json
 import re
 import shutil
 import traceback
+import unicodedata
 from datetime import date
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -434,6 +435,81 @@ def mails_neu_exportiert(cfg, con, log=print) -> int:
     return ersetzt
 
 
+MIN_TEXT = 200  # kürzere Texte (z. B. „Scan“, Deckblatt) sind als Fingerabdruck zu unsicher
+
+
+def _fingerabdruck(seiten) -> str | None:
+    """Text ohne Leerzeichen, Satzzeichen und Groß/klein: gleich, wenn derselbe Inhalt anders gespeichert wurde."""
+    t = re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", "".join(s.get("text") or "" for s in seiten or [])).lower())
+    return hashlib.sha256(t.encode()).hexdigest() if len(t) >= MIN_TEXT else None
+
+
+def _ersetzen(cfg, con, alt: dict, behalten: dict):
+    """alt bekommt Status „ersetzt“, seine .md verschwindet, sein NAS-Pfad steht als Dublette bei behalten.
+    Korrekturen und Beziehungs-Entscheidungen von alt bleiben in der Datenbank (nichts wird gelöscht)."""
+    if alt["md_pfad"]:
+        (cfg.ablage / alt["md_pfad"]).unlink(missing_ok=True)
+    for p in [alt["nas_pfad"]] + alt["dubletten"]:
+        if p not in behalten["dubletten"] and p != behalten["nas_pfad"]:
+            behalten["dubletten"].append(p)
+    con.execute("UPDATE dokumente SET status='ersetzt', md_pfad=NULL, aktualisiert=? WHERE id=?",
+                (db.jetzt(), alt["id"]))
+    con.execute("UPDATE dokumente SET dubletten=?, version=0 WHERE id=?",
+                (json.dumps(behalten["dubletten"]), behalten["id"]))
+
+
+def pdf_dubletten(cfg, con, log=print) -> int:
+    """PDFs mit gleichem Inhalt, aber anderen Bytes (die Byte-Prüfung in `erkennen` sieht sie nicht):
+    1. ein einzelnes PDF, das schon als Anhang einer abgelegten Mail drin ist (gleiche Bytes oder gleicher Text),
+       z. B. vom Tagesbuddy einzeln in die Inbox gelegt oder im Browser neu gespeichert -> die Mail bleibt;
+    2. zwei PDFs mit gleichem Text (z. B. abgeschnittene Kopie) -> die mit den wenigsten Fehlern bleibt.
+    Mails untereinander werden hier nie verglichen: Serien-Mails mit gleichem Text sind eigene Schreiben."""
+    lesungen = {}
+    for r in con.execute("SELECT id, typ FROM dokumente WHERE typ IN ('pdf','mail') AND status IN ('fertig','pruefen','ignoriert')"):
+        cache = cfg.arbeit / "lesung" / f"{r['id']}.json"
+        if cache.exists():
+            lesungen[r["id"]] = (r["typ"], json.loads(cache.read_text(encoding="utf-8")))
+    in_mail = {}  # Bytes-Hash oder Text-Fingerabdruck eines Mail-Anhangs -> Mail-ID
+    for doc_id, (typ, l) in sorted(lesungen.items()):
+        if typ != "mail" or con.execute("SELECT status FROM dokumente WHERE id=?", (doc_id,)).fetchone()[0] == "ignoriert":
+            continue
+        for a in l.get("anhaenge", []):
+            if a.get("seiten"):
+                for k in (a.get("sha256"), a.get("quelle_sha256"), _fingerabdruck(a["seiten"])):
+                    if k:
+                        in_mail.setdefault(k, doc_id)
+    ersetzt = 0
+    neu_schreiben = set()
+    gleich = {}
+    for doc_id, (typ, l) in sorted(lesungen.items()):
+        if typ != "pdf":
+            continue
+        fp = _fingerabdruck(l.get("seiten"))
+        mail_id = in_mail.get(doc_id) or (fp and in_mail.get(fp))
+        if mail_id:
+            _ersetzen(cfg, con, db.dok(con, doc_id), db.dok(con, mail_id))
+            neu_schreiben.add(mail_id)
+            ersetzt += 1
+        elif fp:
+            gleich.setdefault(fp, []).append((len(l.get("fehler", [])), doc_id))
+    for liste in gleich.values():
+        if len(liste) < 2:
+            continue
+        liste.sort()
+        for _, doc_id in liste[1:]:
+            _ersetzen(cfg, con, db.dok(con, doc_id), db.dok(con, liste[0][1]))
+            con.execute("INSERT OR IGNORE INTO korrekturen SELECT ?, feld, wert, zeit FROM korrekturen WHERE id=?",
+                        (liste[0][1], doc_id))  # gleicher Inhalt: deine Korrekturen wandern mit
+            neu_schreiben.add(liste[0][1])
+            ersetzt += 1
+    for doc_id in sorted(neu_schreiben):
+        verarbeiten(cfg, con, db.dok(con, doc_id))
+    con.commit()
+    if ersetzt:
+        log(f"Gleicher Inhalt, andere Datei: {ersetzt} PDFs als Dublette abgelegt")
+    return ersetzt
+
+
 def indizes_neu(cfg, con):
     docs = [db.dok(con, r["id"]) for r in con.execute(
         "SELECT id FROM dokumente WHERE md_pfad IS NOT NULL AND status IN ('fertig','pruefen')")]
@@ -480,7 +556,7 @@ def lauf(cfg, ordner=None, muster=None, limit=None, ohne_nas=False, log=print, p
             (cfg.arbeit / "fehler.log").open("a").write(
                 f"{db.jetzt()} {d['nas_pfad']}\n{traceback.format_exc()}\n")
 
-    zahlen["ersetzt"] = mails_neu_exportiert(cfg, con, log)
+    zahlen["ersetzt"] = mails_neu_exportiert(cfg, con, log) + pdf_dubletten(cfg, con, log)
 
     try:  # Modul 2: Werte und Aliase; ein Fehler hier hält Modul 1 nicht auf
         m2 = modul2.lauf(cfg, log=log)

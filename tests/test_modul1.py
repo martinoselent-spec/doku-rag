@@ -352,3 +352,33 @@ def test_geprueftes_bleibt_aus_pruefen_auch_nach_neulauf(umgebung):
     assert db.dok(con, brief_id)["verified_at"] is None
     offen = {d["id"] for d in web._liste("pruefen")}
     assert mail_id not in offen and brief_id not in offen
+
+
+def test_pdf_mit_gleichem_inhalt_ist_dublette(umgebung):
+    cfg, con = umgebung
+    lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    text = "Beitragsrechnung 2026\nVersicherungsschein 99\n" + "Beitrag fuer das Jahr 2026 zahlbar monatlich.\n" * 8
+    neu = {
+        # Anhang einer Mail, einzeln abgelegt und neu gespeichert (andere Bytes, gleicher Text)
+        "mail-anhang.eml": _mail("Ihre Beitragsrechnung mit Text", _pdf(text)),
+        "einzeln-neu-gespeichert.pdf": _pdf(text) + b"\n% neu gespeichert\n",
+        # zwei Briefe mit gleichem Text, einer davon eine kaputte Kopie
+        "brief-a.pdf": _pdf(BRIEF + "\n" + "Weitere Hinweise stehen in der Anlage.\n" * 6),
+        "brief-b.pdf": _pdf(BRIEF + "\n" + "Weitere Hinweise stehen in der Anlage.\n" * 6) + b"\n%Kopie\n",
+    }
+    for name, daten in neu.items():
+        p = cfg.originale / "Inbox" / name
+        p.write_bytes(daten)
+        con.execute("INSERT INTO dateien VALUES (?,?,?,?,0)", (f"Inbox/{name}", len(daten), "2026-12-02T00:00:00", sha256(p)))
+    con.commit()
+    z = lauf(cfg, ohne_nas=True, log=lambda *_: None)
+    s = _status(con)
+    assert z["ersetzt"] == 2
+    assert s["einzeln-neu-gespeichert.pdf"]["status"] == "ersetzt" and s["einzeln-neu-gespeichert.pdf"]["md_pfad"] is None
+    assert "Inbox/einzeln-neu-gespeichert.pdf" in json.loads(s["mail-anhang.eml"]["dubletten"])
+    assert sorted(s[n]["status"] for n in ("brief-a.pdf", "brief-b.pdf")) == ["ersetzt", "fertig"]
+    # Serien-Mails mit gleichem Text bleiben einzeln, ebenso Briefe mit anderem Text
+    assert s["beitrag.eml"]["status"] == "fertig" and s["brief.pdf"]["status"] == "fertig"
+    # ein zweiter Lauf ändert nichts mehr
+    assert lauf(cfg, ohne_nas=True, log=lambda *_: None)["ersetzt"] == 0
+    assert okf.pruefen(cfg.ablage) == []
