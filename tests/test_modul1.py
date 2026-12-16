@@ -149,8 +149,23 @@ def test_web_pruefen_und_anhang_ersetzen(umgebung):
     c.post("/pruefen/thema", data={"ids": ids, "thema": "Verträge"})
     assert {json.loads(d["felder"])["thema"] for d in _status(con).values() if d["md_pfad"]} == {"Verträge"}
 
-    # Löschen sperrt den Hash
-    c.post(f"/dok/{mail_id}/loeschen")
+    # Öffnen: Original und .md direkt aus Liste und Detailseite
+    assert f'/original/{mail_id}' in c.get("/").text
+    offen = [d["id"] for d in web._liste("pruefen")]
+    assert offen and all(f'/dok/{i}/loeschen' in c.get("/pruefen").text for i in offen)
+    assert f'/md/{mail_id}' in c.get(f"/dok/{mail_id}").text
+    r = c.get(f"/md/{mail_id}")
+    assert r.status_code == 200 and r.text == (cfg.ablage / db.dok(con, mail_id)["md_pfad"]).read_text()
+    assert c.get("/md/gibtsnicht").status_code == 404
+
+    # Löschen sperrt den Hash, andere Dokumente bleiben unberührt, zurück zur Liste mit Filter
+    andere = {d["id"]: d["md_pfad"] for d in _status(con).values() if d["md_pfad"] and d["id"] != mail_id}
+    r = c.post(f"/dok/{mail_id}/loeschen", data={"zurueck": "/pruefen?modul=1"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/pruefen?modul=1"
+    assert all(db.dok(con, i)["md_pfad"] == m and (cfg.ablage / m).exists() for i, m in andere.items())
+    assert c.get(f"/md/{mail_id}").status_code == 404
+    assert c.post(f"/dok/{mail_id}/loeschen", data={"zurueck": "//boese.de"},
+                  follow_redirects=False).headers["location"] == "/pruefen"
     assert db.dok(con, mail_id)["status"] == "geloescht"
     assert not (cfg.nacharbeit / mail_id).exists()
     assert okf.pruefen(cfg.ablage) == []
