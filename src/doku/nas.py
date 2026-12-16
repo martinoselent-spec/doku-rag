@@ -20,15 +20,18 @@ class NasFehler(Exception):
     """Vorübergehender Fehler (NAS weg). Zählt nicht als Versuch."""
 
 
-def _smb(cfg, befehl: str, timeout=300) -> str:
+def _smb(cfg, befehl: str, timeout=300, ueber_eingabe=False) -> str:
+    """ueber_eingabe: Befehl über stdin statt -c schicken. Bei -c trennt smbclient an jedem „;“,
+    auch in Anführungszeichen; Dateinamen mit Semikolon gehen nur so."""
     nas = cfg["nas"]
     auth = os.path.expanduser(nas["auth"])
     if not os.path.exists(auth):
         raise NasFehler(f"Zugangsdatei fehlt: {auth}")
     try:
         p = subprocess.run(
-            ["smbclient", f"//{nas['server']}/{nas['freigabe']}", "-A", auth, "-c", befehl],
-            capture_output=True, text=True, timeout=timeout)
+            ["smbclient", f"//{nas['server']}/{nas['freigabe']}", "-A", auth]
+            + ([] if ueber_eingabe else ["-c", befehl]),
+            input=befehl + "\n" if ueber_eingabe else None, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         raise NasFehler("smbclient Zeitüberschreitung") from e
     if p.returncode != 0 or "NT_STATUS_" in p.stdout + p.stderr:
@@ -80,7 +83,7 @@ def holen(cfg, rel: str, ziel: Path, ordner):
     ziel.parent.mkdir(parents=True, exist_ok=True)
     tmp = ziel.with_name(ziel.name + ".part")
     quelle = (ordner.strip("/") + "/" + rel).replace("/", "\\")
-    _smb(cfg, f"get {_q(quelle)} {_q(str(tmp))}")
+    _smb(cfg, f"get {_q(quelle)} {_q(str(tmp))}", ueber_eingabe=True)
     os.replace(tmp, ziel)
 
 
