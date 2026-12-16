@@ -382,3 +382,25 @@ def test_pdf_mit_gleichem_inhalt_ist_dublette(umgebung):
     # ein zweiter Lauf ändert nichts mehr
     assert lauf(cfg, ohne_nas=True, log=lambda *_: None)["ersetzt"] == 0
     assert okf.pruefen(cfg.ablage) == []
+
+
+def test_nas_holen_mit_semikolon_im_namen(tmp_path, monkeypatch):
+    """smbclient -c trennt an „;“ auch in Anführungszeichen: get geht deshalb über stdin."""
+    import subprocess
+    from pathlib import Path
+    from doku import nas
+    auth = tmp_path / "auth"
+    auth.write_text("x")
+    aufrufe = []
+
+    def run(args, input=None, **kw):
+        aufrufe.append((args, input))
+        ziel = input.split('" "')[1].rstrip('"\n')
+        Path(ziel).write_bytes(b"mail")
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(nas.subprocess, "run", run)
+    cfg = {"nas": {"server": "nas", "freigabe": "share", "auth": str(auth)}}
+    ziel = tmp_path / "out" / "FW Vorstellung; AR.eml"
+    nas.holen(cfg, "FW Vorstellung; AR.eml", ziel, "inbox_1")
+    args, eingabe = aufrufe[0]
+    assert "-c" not in args and "; AR.eml" in eingabe and ziel.read_bytes() == b"mail"
