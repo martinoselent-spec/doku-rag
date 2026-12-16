@@ -13,10 +13,12 @@
   · {{ m3.chunks }} Textabschnitte · {{ m3.belegt }} Beziehungen belegt · <a href="/pruefen?modul=3">{{ m3.pruefen }} prüfen</a>{% if m3.fehler %} · {{ m3.fehler }} Fehler{% endif %}</span>
 </form>
 <form method="post" action="/lauf" class="zeile"><button class="primaer" {{ 'disabled' if laeuft }}>{{ 'Lauf läuft …' if laeuft else 'Lauf starten' }}</button></form>
-<table><tr><th>Datum</th><th>Absender</th><th>Betreff</th><th>Thema</th><th>Typ</th><th>Status</th></tr>
+<div class="scroll"><table><tr><th>Datum</th><th class="nur-breit">Absender</th><th>Betreff</th><th class="nur-breit">Thema</th><th class="nur-breit">Typ</th><th>Status</th><th></th></tr>
 {% for d in docs %}<tr>
-<td>{{ d.felder.datum or '' }}</td><td>{{ d.felder.absender or '' }}</td>
-<td><a href="/dok/{{ d.id }}">{{ d.felder.betreff or d.nas_pfad.split('/')[-1] }}</a></td>
-<td>{{ d.felder.thema or '' }}</td><td>{{ d.typ or '' }}</td><td><span class="tag {{ d.status }}">{{ d.status }}</span></td>
-</tr>{% endfor %}</table>
+<td>{{ d.felder.datum or '' }}</td><td class="nur-breit">{{ d.felder.absender or '' }}</td>
+<td><a href="/dok/{{ d.id }}">{{ d.felder.betreff or d.nas_pfad.split('/')[-1] }}</a>
+<span class="nur-schmal muted">{{ d.felder.absender or '' }}</span></td>
+<td class="nur-breit">{{ d.felder.thema or '' }}</td><td class="nur-breit">{{ d.typ or '' }}</td><td><span class="tag {{ d.status }}">{{ d.status }}</span></td>
+<td class="aktionen">{% if d.status != 'geloescht' %}<a href="/original/{{ d.id }}" target="_blank" rel="noopener" title="Original öffnen">📄</a>{% endif %}</td>
+</tr>{% endfor %}</table></div>
 {% endblock %}

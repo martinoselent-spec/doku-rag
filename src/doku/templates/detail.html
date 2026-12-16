@@ -2,12 +2,16 @@
 <div class="zeile"><a href="/pruefen">← Prüfen</a><span class="tag {{ d.status }}">{{ d.status }}</span>
 {% for g in d.gruende %}<span class="tag grund">{{ g }}</span>{% endfor %}
 <span class="muted">{{ d.nas_pfad }}{% if d.dubletten %} (+{{ d.dubletten|length }} Dublette){% endif %}</span></div>
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
-<div>{% if ist_pdf %}<iframe src="/original/{{ d.id }}" style="width:100%;height:80vh;border:1px solid var(--border);border-radius:8px"></iframe>
-{% else %}<iframe src="/original/{{ d.id }}" style="width:100%;height:80vh;border:1px solid var(--border);border-radius:8px;background:var(--panel)"></iframe>{% endif %}</div>
+<div class="zeile aktionen">
+<a href="/original/{{ d.id }}" target="_blank" rel="noopener">📄 Original öffnen{{ ' (PDF)' if ist_pdf else '' }}</a>
+{% if d.md_pfad %}<a href="/md/{{ d.id }}" target="_blank" rel="noopener">📝 Text (.md) öffnen</a>{% endif %}
+<form method="post" action="/dok/{{ d.id }}/loeschen" style="margin:0" onsubmit="return confirm('Dokument löschen?\n\nDie .md und die gespiegelte Kopie verschwinden aus der Ablage, dieselbe Datei wird nicht wieder eingelesen. Das Original auf dem NAS bleibt unberührt.')"><button class="gefahr">🗑 Löschen</button></form>
+</div>
+<div class="zweispaltig">
+<div class="nur-breit"><iframe src="/original/{{ d.id }}" style="width:100%;height:80vh;border:1px solid var(--border);border-radius:8px;background:var(--panel)"></iframe></div>
 <div>
 {% if fehler %}<p><span class="tag grund">{{ fehler }}</span></p>{% endif %}
-<form method="post" action="/dok/{{ d.id }}/felder" style="display:grid;grid-template-columns:110px 1fr;gap:6px;align-items:center">
+<form method="post" action="/dok/{{ d.id }}/felder" style="display:grid;grid-template-columns:110px minmax(0,1fr);gap:6px;align-items:center">
 {% for k,label in [('absender','Absender'),('empfaenger','Empfänger'),('datum','Datum (JJJJ-MM-TT)'),('betreff','Betreff')] %}
 <label>{{ label }}{% if k in d.pruefen %} ⚠{% endif %}</label><input name="{{ k }}" value="{{ korr.get(k) or d.felder.get(k) or '' }}">
 {% endfor %}
@@ -20,13 +24,12 @@
 <select name="dpi"><option>300</option><option selected>400</option><option>600</option></select>
 <select name="sprachen"><option>deu+eng</option><option>deu</option></select><button>OCR anstoßen</button></form>
 {% if d.status=='ignoriert' %}<form method="post" action="/dok/{{ d.id }}/ablegen"><button>Doch ablegen</button></form>{% endif %}
-<form method="post" action="/dok/{{ d.id }}/loeschen" onsubmit="return confirm('Datei aus der Ablage löschen und Hash sperren? Das Original auf dem NAS bleibt.')"><button class="gefahr">Löschen</button></form>
 </div>
-{% if anhaenge %}<table style="margin-top:12px"><tr><th>Nr</th><th>Anhang</th><th>Status</th><th>Bessere Fassung (PDF)</th></tr>
+{% if anhaenge %}<div class="scroll" style="margin-top:12px"><table><tr><th>Nr</th><th>Anhang</th><th>Status</th><th>Bessere Fassung (PDF)</th></tr>
 {% for a in anhaenge %}<tr><td>{{ a.nr }}</td><td>{{ a.name }}</td>
 <td><span class="tag {{ 'grund' if a.status=='fehler' else 'fertig' if a.status in ('ok','nachbearbeitet','vom_nas') else 'ignoriert' }}">{{ a.status }}</span></td>
 <td><form method="post" action="/dok/{{ d.id }}/anhang/{{ a.nr }}" enctype="multipart/form-data" class="zeile" style="margin:0">
-<input type="file" name="datei" accept="application/pdf" required><button>Hochladen</button></form></td></tr>{% endfor %}</table>
+<input type="file" name="datei" accept="application/pdf" required style="max-width:190px"><button>Hochladen</button></form></td></tr>{% endfor %}</table></div>
 <p class="muted">Erst „OCR anstoßen“ versuchen. Eine hochgeladene Fassung bleibt fest bei Anhang Nr. dieser Mail.</p>{% endif %}
 <h3 id="werte" style="margin:16px 0 6px">Werte (Modul 2)</h3>
 {% if akteure %}<p>{% for a in akteure %}{{ {'absender': 'Absender', 'empfaenger': 'Empfänger', 'betrifft': 'Betrifft'}[a.rolle] }}: <a href="/aliase?q={{ a.name|urlencode }}">{{ a.name }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}

@@ -149,6 +149,16 @@ def original(doc_id: str):
     return FileResponse(pfad, media_type=typ, content_disposition_type="inline")
 
 
+@app.get("/md/{doc_id}")
+def md_text(doc_id: str):
+    """Die erzeugte .md als reiner Text, z. B. zum Lesen auf dem Handy."""
+    d = db.dok(_con(), doc_id)
+    pfad = cfg.ablage / d["md_pfad"] if d and d["md_pfad"] else None
+    if not pfad or not pfad.exists():
+        raise HTTPException(404)
+    return FileResponse(pfad, media_type="text/plain; charset=utf-8", content_disposition_type="inline")
+
+
 def _neu(con, *doc_ids):
     """Dokumente sofort neu verarbeiten, damit die Änderung gleich sichtbar ist."""
     cfg.themen_neu_laden()
@@ -241,8 +251,9 @@ def thema_fuer_mehrere(ids: list[str] = Form([]), thema: str = Form(...)):
 
 
 @app.post("/dok/{doc_id}/loeschen")
-def loeschen(doc_id: str):
-    """.md und Spiegelkopie weg, Hash gesperrt. Das Original auf dem NAS bleibt unberührt."""
+def loeschen(doc_id: str, zurueck: str = Form("/pruefen")):
+    """.md und Spiegelkopie weg, Hash gesperrt. Das Original auf dem NAS bleibt unberührt.
+    Entscheidungen zu anderen Dokumenten (Beziehungen, Werte, Felder) bleiben, wie sie sind."""
     con = _con()
     d = db.dok(con, doc_id)
     if not d:
@@ -255,9 +266,12 @@ def loeschen(doc_id: str):
     con.execute("UPDATE dokumente SET status='geloescht', md_pfad=NULL, aktualisiert=? WHERE id=?",
                 (db.jetzt(), doc_id))
     con.commit()
+    modul3.entfernen(con, doc_id)  # Textabschnitte und Beziehungen nur dieses Dokuments, Graph gleich sauber
     _modul2(cfg)  # Akteur-Seiten ohne das gelöschte Dokument
     indizes_neu(cfg, con)
-    return RedirectResponse("/pruefen", 303)
+    if not zurueck.startswith("/") or zurueck.startswith("//"):
+        zurueck = "/pruefen"
+    return RedirectResponse(zurueck, 303)
 
 
 @app.get("/themen")
